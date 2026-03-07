@@ -70,7 +70,14 @@ AI implementations that consume `chevron_core` types directly. Can run headless 
 | `chevron_core` | Shared game logic |
 | `rand` | Strategy randomization |
 
-AI players implement a trait like `trait AiPlayer { fn choose_actions(&self, state: &GameState, rng: &mut impl Rng) -> Vec<Action>; }`. This makes it trivial to pit AI against AI in a tight loop for balancing and testing — no rendering, no network, just pure logic.
+AI players implement:
+```rust
+pub trait AiPlayer: Send + Sync {
+    fn name(&self) -> &str;
+    fn choose_actions(&self, state: &GameState, player: PlayerId) -> PlayerActions;
+}
+```
+Two implementations ship: `RandomAi` (random direction + force each turn) and `GreedyAi` (aim at nearest enemy at max safe force). The `run_match()` harness runs headless matches; the `simulate` binary runs thousands of them for balance tuning.
 
 ## Platform Targets
 
@@ -92,22 +99,24 @@ All game communication uses a layered serialization approach:
 - **Debug/replay format**: `serde_json` for human-readable match logs
 - **API format**: JSON over HTTP for lobby endpoints
 
-Every message between client and server is a typed enum:
+Every message between client and server is a typed enum (defined in `chevron_core::protocol`):
 
 ```rust
 // Client → Server
-enum ClientMessage {
+pub enum ClientMessage {
     JoinLobby { player_name: String },
-    SubmitActions { turn: u32, actions: Vec<ShipAction> },
+    SubmitActions(PlayerActions),
     LeaveMatch,
 }
 
 // Server → Client
-enum ServerMessage {
-    LobbyState { players: Vec<PlayerInfo>, match_id: Uuid },
-    TurnResult { turn: u32, seed: u64, resolved_events: Vec<ResolvedEvent>, new_state: GameState },
-    MatchOver { winner: PlayerId },
+pub enum ServerMessage {
+    LobbyJoined { player_id: PlayerId, match_id: String },
+    MatchStarted { initial_state: GameState },
+    TurnResult(TurnResult),
+    MatchOver { winner: Option<PlayerId> },
     Error { message: String },
+    WaitingForOpponent,
 }
 ```
 

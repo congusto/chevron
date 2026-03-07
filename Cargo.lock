@@ -2080,6 +2080,7 @@ dependencies = [
  "bevy",
  "bevy_egui",
  "bincode",
+ "chevron_ai",
  "chevron_core",
  "ewebsock",
  "rand 0.10.0",

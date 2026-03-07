@@ -1,3 +1,4 @@
+pub mod game_mode;
 mod plugins;
 
 use bevy::prelude::*;
@@ -5,7 +6,11 @@ use bevy_egui::EguiPlugin;
 
 use chevron_core::{GameConfig, GameState};
 
-use plugins::{ArenaPlugin, GameOverPlugin, HudPlugin, InputPlugin, ShipPlugin, TurnManagerPlugin};
+use game_mode::GameMode;
+use plugins::{
+    AiOpponentPlugin, ArenaPlugin, GameOverPlugin, HudPlugin, InputPlugin, MenuPlugin, ShipPlugin,
+    TurnManagerPlugin,
+};
 
 #[derive(Resource)]
 pub struct CoreGameState(pub GameState);
@@ -13,6 +18,7 @@ pub struct CoreGameState(pub GameState);
 #[derive(States, Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum AppState {
     #[default]
+    Menu,
     Planning,
     Resolving,
     GameOver,
@@ -30,13 +36,16 @@ fn main() {
         }))
         .add_plugins(EguiPlugin::default())
         .init_state::<AppState>()
+        .init_resource::<GameMode>()
         .add_plugins((
+            MenuPlugin,
             ArenaPlugin,
             ShipPlugin,
             InputPlugin,
             TurnManagerPlugin,
             HudPlugin,
             GameOverPlugin,
+            AiOpponentPlugin,
         ))
         .add_systems(Startup, (setup_camera, setup_game_state))
         .insert_resource(ClearColor(Color::srgb(0.02, 0.02, 0.08)))

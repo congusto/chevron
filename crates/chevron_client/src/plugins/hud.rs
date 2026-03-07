@@ -3,6 +3,8 @@ use bevy_egui::{EguiContexts, egui};
 
 use chevron_core::PlayerId;
 
+use crate::game_mode::{AiDifficulty, GameMode};
+use crate::plugins::ai_opponent::AiThinking;
 use crate::plugins::input::PendingOrders;
 use crate::plugins::turn_manager::TurnConfirmed;
 use crate::{AppState, CoreGameState};
@@ -20,6 +22,8 @@ fn hud_system(
     state: Option<Res<CoreGameState>>,
     mut orders: ResMut<PendingOrders>,
     mut commands: Commands,
+    game_mode: Res<GameMode>,
+    ai_thinking: Res<AiThinking>,
 ) {
     let Some(state) = state else { return };
     let Ok(ctx) = contexts.ctx_mut() else { return };
@@ -30,12 +34,30 @@ fn hud_system(
         .collapsible(false)
         .show(ctx, |ui| {
             ui.label(format!("Turn: {}", state.0.turn.0));
-            let player_label = if orders.p0_confirmed {
-                "Player 2 (Red)"
-            } else {
-                "Player 1 (Blue)"
-            };
-            ui.label(format!("Planning: {}", player_label));
+
+            match &*game_mode {
+                GameMode::Hotseat => {
+                    let player_label = if orders.p0_confirmed {
+                        "Player 2 (Red)"
+                    } else {
+                        "Player 1 (Blue)"
+                    };
+                    ui.label(format!("Planning: {}", player_label));
+                }
+                GameMode::VsAi { difficulty } => {
+                    let ai_name = match difficulty {
+                        AiDifficulty::Random => "Random AI",
+                        AiDifficulty::Greedy => "Greedy AI",
+                    };
+                    ui.label(format!("Opponent: {}", ai_name));
+                    if ai_thinking.0 {
+                        ui.label("AI is thinking...");
+                    } else {
+                        ui.label("Your turn (Blue)");
+                    }
+                }
+            }
+
             ui.separator();
             ui.label("Ships:");
             for ship in state.0.living_ships() {
@@ -47,6 +69,18 @@ fn hud_system(
                 ui.label(format!("  {} {}: HP {:.0}", team, ship.id, ship.hp));
             }
         });
+
+    // Don't show the actions panel when AI is thinking
+    if ai_thinking.0 {
+        return;
+    }
+
+    // In VsAi mode, don't show actions panel when it's P1's turn
+    if let GameMode::VsAi { .. } = &*game_mode
+        && orders.p0_confirmed
+    {
+        return;
+    }
 
     let current_player = orders.current_player;
     let player_ship_count = state.0.ships_for_player(current_player).count();
@@ -80,7 +114,15 @@ fn hud_system(
                 if ui.button("Confirm Turn").clicked() {
                     if !orders.p0_confirmed {
                         orders.p0_confirmed = true;
-                        orders.current_player = PlayerId(1);
+                        match &*game_mode {
+                            GameMode::Hotseat => {
+                                orders.current_player = PlayerId(1);
+                            }
+                            GameMode::VsAi { .. } => {
+                                // AI will handle P1; don't switch current_player for input
+                                orders.current_player = PlayerId(1);
+                            }
+                        }
                     } else {
                         commands.trigger(TurnConfirmed);
                     }

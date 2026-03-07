@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 chevron_core = { path = "../chevron_core" }
+chevron_ai = { path = "../chevron_ai" }
 bevy = "0.18"
 bevy_egui = "0.39"
 rand = "0.10"

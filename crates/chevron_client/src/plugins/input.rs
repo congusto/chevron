@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use chevron_core::{PlayerId, ShipAction, ShipId};
 
+use crate::game_mode::GameMode;
 use crate::plugins::ships::ShipVisual;
 use crate::{AppState, CoreGameState};
 
@@ -60,6 +61,7 @@ fn cursor_to_world(
         .ok()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_mouse_input(
     mouse: Res<ButtonInput<MouseButton>>,
     window_q: Query<&Window, With<PrimaryWindow>>,
@@ -68,8 +70,16 @@ fn handle_mouse_input(
     _ships_q: Query<&ShipVisual>,
     mut orders: ResMut<PendingOrders>,
     mut fling: ResMut<FlingState>,
+    game_mode: Res<GameMode>,
 ) {
     let Some(state) = state else { return };
+
+    // In VsAi mode, skip input when it's P1's turn
+    if let GameMode::VsAi { .. } = &*game_mode
+        && orders.current_player == PlayerId(1)
+    {
+        return;
+    }
     let Ok(window) = window_q.single() else {
         return;
     };

@@ -1,22 +1,37 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "permissions": {
+    "network": [
+      "crates.io",
+      "static.crates.io",
+      "github.com",
+      "index.crates.io",
+      "docs.rs"
+    ],
     "allow": [
       "Bash(cargo *)",
       "Bash(trunk *)",
       "Bash(git *)",
       "Bash(ls *)",
+      "Bash(wc *)",
       "WebFetch(domain:docs.rs)",
       "WebFetch(domain:bevyengine.org)",
       "WebFetch(domain:doc.rust-lang.org)",
       "WebFetch(domain:crates.io)"
     ],
     "deny": [
-      "Bash(git push *)",
       "Bash(cargo install *)",
+      "Bash(git push *)",
+      "Bash(git reset *)",
+      "Bash(git rebase *)",
+      "Bash(git restore *)",
+      "Bash(git clean *)",
+      "Bash(git checkout -- *)",
+      "Bash(git branch -D *)",
       "Bash(rm *)",
-      "Bash(curl *)",
-      "Bash(wget *)"
+      "Bash(ssh *)",
+      "Bash(scp *)",
+      "Bash(gcloud *)"
     ]
   }
 }

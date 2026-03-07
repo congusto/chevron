@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Chevron: Space Ram** — a simultaneous-turn tactical space combat game in Rust. See `docs/game_design.md` for mechanics, `docs/architecture.md` for tech stack decisions, and `docs/code_plan.md` for the phased implementation plan.
 
-Phase 0 (workspace scaffold) and Phase 1 (`chevron_core` game logic) are complete. See `docs/code_plan.md` for remaining phases.
+Phases 0–4 are complete. See `docs/code_plan.md` for remaining phases (5–7).
 
 ## Commands
 
@@ -20,6 +20,7 @@ cargo fmt --all
 
 cargo run -p chevron_server
 cargo run -p chevron_client
+cargo run -p chevron_ai --bin cli_sim             # interactive text REPL
 cargo run -p chevron_ai --bin simulate -- --matches 1000 --ai1 greedy --ai2 random
 
 # Web (Phase 7):
@@ -57,3 +58,12 @@ Never batch up changes without an intermediate green state. For `chevron_core` i
 - Prefer explicit types over inference at API boundaries. Use newtypes (`PlayerId(u8)`, `ShipId(u16)`, `TurnNumber(u32)`) to prevent ID mix-ups.
 - Use `glam::Vec2` for all 2D math (same lib Bevy uses internally, but standalone).
 - Scatter sampling must be uniform over a circle: sample `angle` uniformly and `radius` as `sqrt(uniform) * scatter_radius` — not uniform over a square, not `uniform * scatter_radius`.
+
+## Key API Facts (verified against actual code)
+
+- **`PlayerActions`**: field is `player_id: PlayerId` (not `player`) and `actions: HashMap<ShipId, ShipAction>` (not `Vec`). The code_plan.md spec is wrong on both points.
+- **`rand` 0.10**: use `rng.random::<f32>()` not `rng.gen::<f32>()`. `OsRng` for unseeded entropy: `rand::random::<u64>()`.
+- **`bincode` 2.0**: use `bincode::serde::encode_to_vec(&val, bincode::config::standard())` and `bincode::serde::decode_from_slice::<T,_>(&bytes, config)` — not the 1.x `serialize`/`deserialize` functions.
+- **glam version mismatch**: `chevron_core` uses `glam 0.32`; Bevy 0.18 bundles `glam 0.30`. They are incompatible types. Convert via `.x`/`.y` field access when crossing the boundary.
+- **Bevy 0.18 events**: `EventWriter`/`EventReader` removed. Use `commands.trigger(MyEvent)` + `app.add_observer(handler)`.
+- **`GreedyAi` arena safety**: cap thrust force so the intended destination stays within arena bounds. The resolver zeros out a ship's force when its position is arena-clamped, which silently removes all damage.
