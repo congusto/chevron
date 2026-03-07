@@ -22,6 +22,20 @@ run-cli:
 simulate *ARGS:
     cargo run -p chevron_ai --bin simulate -- {{ARGS}}
 
+# ── GitHub Pages deployment ───────────────────────────────────────────────────
+
+# Build the WASM client and force-push dist/ to the gh-pages branch.
+deploy-pages:
+    cd crates/chevron_client && trunk build --release --public-url /chevron/
+    git worktree add /tmp/chevron-gh-pages gh-pages 2>/dev/null || \
+        git worktree add /tmp/chevron-gh-pages gh-pages
+    rm -rf /tmp/chevron-gh-pages/*
+    cp -r crates/chevron_client/dist/. /tmp/chevron-gh-pages/
+    cd /tmp/chevron-gh-pages && git add -A && \
+        git commit -m "deploy: $(git -C {{justfile_directory()}} rev-parse --short HEAD)" && \
+        git push origin gh-pages --force
+    git worktree remove /tmp/chevron-gh-pages
+
 # ── Cloud Run deployment ───────────────────────────────────────────────────────
 
 image := "australia-southeast1-docker.pkg.dev/congusto/chevron/server"
