@@ -8,6 +8,9 @@ pub struct WasmNetInner {
     receiver: WsReceiver,
     pub to_send_rx: mpsc::Receiver<ClientMessage>,
     pub from_net_tx: mpsc::Sender<ServerMessage>,
+    /// JoinLobby message held until WsEvent::Opened confirms the handshake is
+    /// complete. Sending before OPEN yields "Still in CONNECTING state" errors.
+    pending_join: Option<ClientMessage>,
 }
 
 pub fn connect(
@@ -18,21 +21,14 @@ pub fn connect(
     let (from_net_tx, from_net_rx) = mpsc::channel::<ServerMessage>();
 
     match ewebsock::connect(&url, ewebsock::Options::default()) {
-        Ok((mut sender, receiver)) => {
-            // Send JoinLobby immediately
-            let join_msg = ClientMessage::JoinLobby { player_name };
-            if let Ok(bytes) = bincode::serde::encode_to_vec(&join_msg, bincode::config::standard())
-            {
-                sender.send(WsMessage::Binary(bytes));
-            }
-
-            // Store the connection for polling
+        Ok((sender, receiver)) => {
             WASM_NET.with(|cell| {
                 *cell.borrow_mut() = Some(WasmNetInner {
                     sender,
                     receiver,
                     to_send_rx: to_net_rx,
                     from_net_tx: from_net_tx.clone(),
+                    pending_join: Some(ClientMessage::JoinLobby { player_name }),
                 });
             });
         }
@@ -61,6 +57,16 @@ pub fn poll() {
         // Receive incoming messages
         while let Some(event) = net.receiver.try_recv() {
             match event {
+                WsEvent::Opened => {
+                    // Handshake complete — now safe to send the deferred JoinLobby.
+                    if let Some(msg) = net.pending_join.take() {
+                        if let Ok(bytes) =
+                            bincode::serde::encode_to_vec(&msg, bincode::config::standard())
+                        {
+                            net.sender.send(WsMessage::Binary(bytes));
+                        }
+                    }
+                }
                 WsEvent::Message(WsMessage::Binary(bytes)) => {
                     if let Ok((server_msg, _)) = bincode::serde::decode_from_slice::<
                         ServerMessage,
