@@ -2068,6 +2068,7 @@ version = "0.1.0"
 dependencies = [
  "chevron_core",
  "clap",
+ "glam 0.32.1",
  "rand 0.10.0",
  "rand_chacha 0.10.0",
 ]

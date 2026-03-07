@@ -52,13 +52,11 @@ pub fn run_match(
                 } => {
                     // damage_to_a is damage received by ship_a
                     // attribute it as damage dealt BY the opponent of ship_a
-                    if let Some(owner_a) = owner_lookup.get(ship_a) {
-                        if let Some(owner_b) = owner_lookup.get(ship_b) {
-                            // damage_to_a was dealt by ship_b's owner
-                            total_damage[owner_b.0 as usize] += damage_to_a;
-                            // damage_to_b was dealt by ship_a's owner
-                            total_damage[owner_a.0 as usize] += damage_to_b;
-                        }
+                    if let (Some(owner_a), Some(owner_b)) =
+                        (owner_lookup.get(ship_a), owner_lookup.get(ship_b))
+                    {
+                        total_damage[owner_b.0 as usize] += damage_to_a;
+                        total_damage[owner_a.0 as usize] += damage_to_b;
                     }
                 }
                 ResolvedEvent::ShipDestroyed { ship_id, .. } => {

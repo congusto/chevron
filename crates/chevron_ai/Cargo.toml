@@ -8,6 +8,7 @@ chevron_core = { path = "../chevron_core" }
 rand = "0.10"
 rand_chacha = "0.10"
 clap = { version = "4.5", features = ["derive"] }
+glam = "0.32"
 
 [[bin]]
 name = "simulate"

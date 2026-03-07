@@ -170,19 +170,18 @@ fn prompt_actions(
                 }
             } else if line.starts_with("thrust ") {
                 let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() == 3 {
-                    if let (Ok(dir_deg), Ok(force)) =
+                if parts.len() == 3
+                    && let (Ok(dir_deg), Ok(force)) =
                         (parts[1].parse::<f32>(), parts[2].parse::<f32>())
-                    {
-                        actions.insert(
-                            ship.id,
-                            ShipAction::Thrust {
-                                direction: dir_deg.to_radians(),
-                                force,
-                            },
-                        );
-                        break;
-                    }
+                {
+                    actions.insert(
+                        ship.id,
+                        ShipAction::Thrust {
+                            direction: dir_deg.to_radians(),
+                            force,
+                        },
+                    );
+                    break;
                 }
                 println!("  Invalid input. Try: thrust 45 80");
             } else {
@@ -198,7 +197,7 @@ fn main() {
     let config = GameConfig::default();
     let mut state = GameState::new(config);
 
-    let mut seed_rng: Option<ChaCha8Rng> = cli.seed.map(|s| ChaCha8Rng::seed_from_u64(s));
+    let mut seed_rng: Option<ChaCha8Rng> = cli.seed.map(ChaCha8Rng::seed_from_u64);
 
     let random_ai_0 = RandomAi::new(cli.seed.unwrap_or(0).wrapping_add(100));
     let random_ai_1 = RandomAi::new(cli.seed.unwrap_or(0).wrapping_add(200));
