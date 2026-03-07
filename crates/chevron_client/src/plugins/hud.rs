@@ -17,11 +17,12 @@ impl Plugin for HudPlugin {
 
 fn hud_system(
     mut contexts: EguiContexts,
-    state: Res<CoreGameState>,
+    state: Option<Res<CoreGameState>>,
     mut orders: ResMut<PendingOrders>,
-    mut turn_ev: EventWriter<TurnConfirmed>,
+    mut commands: Commands,
 ) {
-    let ctx = contexts.ctx_mut();
+    let Some(state) = state else { return };
+    let Ok(ctx) = contexts.ctx_mut() else { return };
 
     egui::Window::new("Status")
         .anchor(egui::Align2::LEFT_TOP, [10.0, 10.0])
@@ -47,7 +48,6 @@ fn hud_system(
             }
         });
 
-    // Count how many ships the current player has and how many have orders
     let current_player = orders.current_player;
     let player_ship_count = state.0.ships_for_player(current_player).count();
     let player_order_count = orders
@@ -79,12 +79,10 @@ fn hud_system(
             ui.add_enabled_ui(all_ordered, |ui| {
                 if ui.button("Confirm Turn").clicked() {
                     if !orders.p0_confirmed {
-                        // Player 0 done, switch to Player 1
                         orders.p0_confirmed = true;
                         orders.current_player = PlayerId(1);
                     } else {
-                        // Both players done, fire turn
-                        turn_ev.write(TurnConfirmed);
+                        commands.trigger(TurnConfirmed);
                     }
                 }
             });

@@ -1,3 +1,4 @@
+use bevy::ecs::message::MessageWriter;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 
@@ -17,16 +18,15 @@ impl Plugin for GameOverPlugin {
 
 fn game_over_ui(
     mut contexts: EguiContexts,
-    state: Res<CoreGameState>,
     mut core_state: ResMut<CoreGameState>,
     mut orders: ResMut<PendingOrders>,
     mut last_result: ResMut<LastTurnResult>,
     mut next_state: ResMut<NextState<AppState>>,
-    mut exit_events: EventWriter<AppExit>,
+    mut exit_events: MessageWriter<AppExit>,
 ) {
-    let ctx = contexts.ctx_mut();
+    let Ok(ctx) = contexts.ctx_mut() else { return };
 
-    let message = match &state.0.phase {
+    let message = match &core_state.0.phase {
         MatchPhase::Won { winner } => format!("Player {} Wins!", winner.0 + 1),
         MatchPhase::Draw => "Draw!".to_string(),
         MatchPhase::InProgress => return,

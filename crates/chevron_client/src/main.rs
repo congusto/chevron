@@ -23,7 +23,7 @@ fn main() {
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Chevron: Space Ram".into(),
-                resolution: (1280.0, 720.0).into(),
+                resolution: (1280u32, 720u32).into(),
                 ..default()
             }),
             ..default()
@@ -47,13 +47,13 @@ fn setup_camera(mut commands: Commands) {
     commands.spawn((
         Camera2d,
         Transform::from_xyz(500.0, 500.0, 999.0),
-        OrthographicProjection {
-            scaling_mode: bevy::render::camera::ScalingMode::AutoMin {
+        Projection::Orthographic(OrthographicProjection {
+            scaling_mode: bevy::camera::ScalingMode::AutoMin {
                 min_width: 1100.0,
                 min_height: 1100.0,
             },
             ..OrthographicProjection::default_2d()
-        },
+        }),
     ));
 }
 

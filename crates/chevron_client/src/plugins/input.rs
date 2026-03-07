@@ -21,22 +21,26 @@ impl Plugin for InputPlugin {
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct PendingOrders {
     pub orders: HashMap<ShipId, ShipAction>,
     pub current_player: PlayerId,
     pub p0_confirmed: bool,
 }
 
+impl Default for PendingOrders {
+    fn default() -> Self {
+        Self {
+            orders: HashMap::new(),
+            current_player: PlayerId(0),
+            p0_confirmed: false,
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct FlingState {
     pub dragging: Option<(ShipId, Vec2)>,
-}
-
-impl Default for PlayerId {
-    fn default() -> Self {
-        PlayerId(0)
-    }
 }
 
 fn reset_orders(mut orders: ResMut<PendingOrders>) {
@@ -60,11 +64,12 @@ fn handle_mouse_input(
     mouse: Res<ButtonInput<MouseButton>>,
     window_q: Query<&Window, With<PrimaryWindow>>,
     camera_q: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
-    state: Res<CoreGameState>,
-    ships_q: Query<&ShipVisual>,
+    state: Option<Res<CoreGameState>>,
+    _ships_q: Query<&ShipVisual>,
     mut orders: ResMut<PendingOrders>,
     mut fling: ResMut<FlingState>,
 ) {
+    let Some(state) = state else { return };
     let Ok(window) = window_q.single() else {
         return;
     };
@@ -83,13 +88,13 @@ fn handle_mouse_input(
     // Right click: set Hold
     if mouse.just_pressed(MouseButton::Right) {
         for ship in state.0.ships_for_player(current_player) {
-            if ship.position.distance(cursor_world) < pick_radius {
+            let ship_pos = Vec2::new(ship.position.x, ship.position.y);
+            if ship_pos.distance(cursor_world) < pick_radius {
                 orders.orders.insert(ship.id, ShipAction::Hold);
-                // Cancel any active drag on this ship
-                if let Some((dragging_id, _)) = fling.dragging {
-                    if dragging_id == ship.id {
-                        fling.dragging = None;
-                    }
+                if let Some((dragging_id, _)) = fling.dragging
+                    && dragging_id == ship.id
+                {
+                    fling.dragging = None;
                 }
                 return;
             }
@@ -99,26 +104,27 @@ fn handle_mouse_input(
     // Left press: start drag
     if mouse.just_pressed(MouseButton::Left) {
         for ship in state.0.ships_for_player(current_player) {
-            if ship.position.distance(cursor_world) < pick_radius {
-                fling.dragging = Some((ship.id, ship.position));
+            let ship_pos = Vec2::new(ship.position.x, ship.position.y);
+            if ship_pos.distance(cursor_world) < pick_radius {
+                fling.dragging = Some((ship.id, ship_pos));
                 return;
             }
         }
     }
 
     // Left release: commit drag as thrust order
-    if mouse.just_released(MouseButton::Left) {
-        if let Some((ship_id, ship_pos)) = fling.dragging.take() {
-            let drag_vec = cursor_world - ship_pos;
-            let force = (drag_vec.length() / 5.0).min(max_force);
-            if force > 1.0 {
-                let direction = drag_vec.to_angle();
-                orders
-                    .orders
-                    .insert(ship_id, ShipAction::Thrust { direction, force });
-            } else {
-                orders.orders.insert(ship_id, ShipAction::Hold);
-            }
+    if mouse.just_released(MouseButton::Left)
+        && let Some((ship_id, ship_pos)) = fling.dragging.take()
+    {
+        let drag_vec = cursor_world - ship_pos;
+        let force = (drag_vec.length() / 5.0).min(max_force);
+        if force > 1.0 {
+            let direction = drag_vec.to_angle();
+            orders
+                .orders
+                .insert(ship_id, ShipAction::Thrust { direction, force });
+        } else {
+            orders.orders.insert(ship_id, ShipAction::Hold);
         }
     }
 }
@@ -126,20 +132,22 @@ fn handle_mouse_input(
 fn draw_fling_feedback(
     mut gizmos: Gizmos,
     fling: Res<FlingState>,
-    state: Res<CoreGameState>,
+    state: Option<Res<CoreGameState>>,
     orders: Res<PendingOrders>,
     window_q: Query<&Window, With<PrimaryWindow>>,
     camera_q: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
 ) {
+    let Some(state) = state else { return };
+
     // Draw existing orders as destination markers
     for (ship_id, action) in &orders.orders {
         if let ShipAction::Thrust { direction, force } = action {
-            // Find ship position
             let Some(ship) = state.0.living_ships().find(|s| s.id == *ship_id) else {
                 continue;
             };
+            let ship_pos = Vec2::new(ship.position.x, ship.position.y);
             let dist = force * state.0.config.distance_per_force;
-            let dest = ship.position + Vec2::from_angle(*direction) * dist;
+            let dest = ship_pos + Vec2::from_angle(*direction) * dist;
             let scatter_r = force * state.0.config.scatter_per_force;
 
             let color = force_color(*force, state.0.config.max_force);
@@ -149,14 +157,15 @@ fn draw_fling_feedback(
                 color.with_alpha(0.3),
             );
             gizmos.circle_2d(Isometry2d::from_translation(dest), 3.0, color);
-            gizmos.line_2d(ship.position, dest, color.with_alpha(0.4));
+            gizmos.line_2d(ship_pos, dest, color.with_alpha(0.4));
         }
         if let ShipAction::Hold = action {
             let Some(ship) = state.0.living_ships().find(|s| s.id == *ship_id) else {
                 continue;
             };
+            let ship_pos = Vec2::new(ship.position.x, ship.position.y);
             gizmos.circle_2d(
-                Isometry2d::from_translation(ship.position),
+                Isometry2d::from_translation(ship_pos),
                 12.0,
                 Color::srgb(0.8, 0.8, 0.2),
             );
@@ -164,7 +173,7 @@ fn draw_fling_feedback(
     }
 
     // Draw active drag preview
-    let Some((ship_id, ship_pos)) = fling.dragging else {
+    let Some((_ship_id, ship_pos)) = fling.dragging else {
         return;
     };
     let Ok(window) = window_q.single() else {
@@ -180,25 +189,19 @@ fn draw_fling_feedback(
     let drag_vec = cursor_world - ship_pos;
     let max_force = state.0.config.max_force;
     let force = (drag_vec.length() / 5.0).min(max_force);
-    let direction = drag_vec.to_angle();
     let dist = force * state.0.config.distance_per_force;
-    let dest = ship_pos + Vec2::from_angle(direction) * dist;
+    let dest = ship_pos + Vec2::from_angle(drag_vec.to_angle()) * dist;
     let scatter_r = force * state.0.config.scatter_per_force;
 
     let color = force_color(force, max_force);
 
-    // Direction line from ship to cursor
     gizmos.line_2d(ship_pos, cursor_world, color);
-    // Destination marker
     gizmos.circle_2d(Isometry2d::from_translation(dest), 4.0, color);
-    // Scatter radius at destination
     gizmos.circle_2d(
         Isometry2d::from_translation(dest),
         scatter_r,
         color.with_alpha(0.4),
     );
-    // Force text approximation: draw small tick marks along the line
-    let _ = (ship_id, direction); // used above
 }
 
 fn force_color(force: f32, max_force: f32) -> Color {

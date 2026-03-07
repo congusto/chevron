@@ -1,6 +1,6 @@
+use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
 use bevy::prelude::*;
-use bevy::render::render_asset::RenderAssetUsages;
 use std::collections::HashSet;
 
 use chevron_core::{PlayerId, ShipId};
@@ -37,7 +37,6 @@ fn chevron_mesh() -> Mesh {
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     );
-    // Chevron pointing right (heading=0): tip at (15,0), two back corners
     mesh.insert_attribute(
         Mesh::ATTRIBUTE_POSITION,
         vec![[15.0, 0.0, 0.0], [-8.0, -7.0, 0.0], [-8.0, 7.0, 0.0]],
@@ -64,10 +63,11 @@ fn setup_ship_assets(
 
 fn sync_ships(
     mut commands: Commands,
-    state: Res<CoreGameState>,
+    state: Option<Res<CoreGameState>>,
     assets: Res<ShipAssets>,
     existing: Query<(Entity, &ShipVisual)>,
 ) {
+    let Some(state) = state else { return };
     let living_ids: HashSet<ShipId> = state.0.living_ships().map(|s| s.id).collect();
 
     // Despawn entities for dead ships
@@ -77,14 +77,12 @@ fn sync_ships(
         }
     }
 
-    // Track which ship IDs already have entities
     let existing_ids: HashSet<ShipId> = existing
         .iter()
         .filter(|(_, vis)| living_ids.contains(&vis.ship_id))
         .map(|(_, vis)| vis.ship_id)
         .collect();
 
-    // Update existing + spawn missing
     for ship in state.0.living_ships() {
         let material = if ship.owner == PlayerId(0) {
             assets.material_p0.clone()
@@ -92,18 +90,18 @@ fn sync_ships(
             assets.material_p1.clone()
         };
 
+        let pos = Vec3::new(ship.position.x, ship.position.y, 0.0);
+        let rot = Quat::from_rotation_z(ship.heading);
+
         if existing_ids.contains(&ship.id) {
-            // Update transform for existing entity
             for (entity, vis) in &existing {
                 if vis.ship_id == ship.id {
-                    commands.entity(entity).insert(
-                        Transform::from_xyz(ship.position.x, ship.position.y, 0.0)
-                            .with_rotation(Quat::from_rotation_z(ship.heading)),
-                    );
+                    commands
+                        .entity(entity)
+                        .insert(Transform::from_translation(pos).with_rotation(rot));
                 }
             }
         } else {
-            // Spawn new ship entity
             let hp_frac = (ship.hp / state.0.config.ship_starting_hp).clamp(0.0, 1.0);
             let bar_color = Color::srgb(1.0 - hp_frac, hp_frac, 0.1);
 
@@ -111,12 +109,10 @@ fn sync_ships(
                 .spawn((
                     Mesh2d(assets.mesh.clone()),
                     MeshMaterial2d(material),
-                    Transform::from_xyz(ship.position.x, ship.position.y, 0.0)
-                        .with_rotation(Quat::from_rotation_z(ship.heading)),
+                    Transform::from_translation(pos).with_rotation(rot),
                     ShipVisual { ship_id: ship.id },
                 ))
                 .with_children(|parent| {
-                    // HP bar above the ship
                     parent.spawn((
                         Sprite {
                             color: bar_color,
