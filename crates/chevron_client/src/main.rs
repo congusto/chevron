@@ -1,4 +1,5 @@
 pub mod game_mode;
+pub mod match_summary;
 mod plugins;
 
 use bevy::prelude::*;
@@ -7,9 +8,10 @@ use bevy_egui::EguiPlugin;
 use chevron_core::{GameConfig, GameState};
 
 use game_mode::GameMode;
+use match_summary::MatchSummaryPlugin;
 use plugins::{
-    AiOpponentPlugin, ArenaPlugin, GameOverPlugin, HudPlugin, InputPlugin, LobbyUiPlugin,
-    MenuPlugin, NetworkPlugin, ShipPlugin, TurnManagerPlugin,
+    AiOpponentPlugin, ArenaPlugin, DebugPanelPlugin, GameOverPlugin, HudPlugin, InputPlugin,
+    LobbyUiPlugin, MenuPlugin, NetworkPlugin, ShipPlugin, TurnManagerPlugin,
 };
 
 #[derive(Resource)]
@@ -50,6 +52,8 @@ fn main() {
             AiOpponentPlugin,
             NetworkPlugin,
             LobbyUiPlugin,
+            MatchSummaryPlugin,
+            DebugPanelPlugin,
         ))
         .add_systems(Startup, (setup_camera, setup_game_state))
         .insert_resource(ClearColor(Color::srgb(0.02, 0.02, 0.08)))

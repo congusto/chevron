@@ -22,7 +22,7 @@ fn draw_arena(mut gizmos: Gizmos, state: Option<Res<CoreGameState>>) {
         border_color,
     );
 
-    let dot_color = Color::srgba(0.15, 0.15, 0.2, 0.5);
+    let dot_color = Color::srgba(1.0, 1.0, 1.0, 0.05);
     let step = 100.0;
     let mut x = step;
     while x < w {
@@ -30,7 +30,7 @@ fn draw_arena(mut gizmos: Gizmos, state: Option<Res<CoreGameState>>) {
         while y < h {
             gizmos.circle_2d(
                 Isometry2d::from_translation(Vec2::new(x, y)),
-                1.5,
+                2.5,
                 dot_color,
             );
             y += step;

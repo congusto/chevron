@@ -3,8 +3,9 @@ use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
 use bevy::prelude::*;
 use std::collections::HashSet;
 
-use chevron_core::{PlayerId, ShipId};
+use chevron_core::{PlayerId, ResolvedEvent, ShipId};
 
+use crate::plugins::turn_manager::LastTurnResult;
 use crate::{AppState, CoreGameState};
 
 pub struct ShipPlugin;
@@ -13,7 +14,14 @@ impl Plugin for ShipPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup_ship_assets)
             .add_systems(OnEnter(AppState::Planning), sync_ships)
-            .add_systems(OnEnter(AppState::Resolving), sync_ships);
+            .add_systems(
+                OnEnter(AppState::Resolving),
+                (sync_ships, apply_collision_flash).chain(),
+            )
+            .add_systems(
+                Update,
+                tick_collision_flash.run_if(in_state(AppState::Resolving)),
+            );
     }
 }
 
@@ -25,11 +33,18 @@ pub struct ShipVisual {
 #[derive(Component)]
 pub struct HpBar;
 
+#[derive(Component)]
+pub struct CollisionFlash {
+    timer: Timer,
+    original_material: Handle<ColorMaterial>,
+}
+
 #[derive(Resource)]
 struct ShipAssets {
     mesh: Handle<Mesh>,
     material_p0: Handle<ColorMaterial>,
     material_p1: Handle<ColorMaterial>,
+    material_flash: Handle<ColorMaterial>,
 }
 
 fn chevron_mesh() -> Mesh {
@@ -54,10 +69,12 @@ fn setup_ship_assets(
     let mesh = meshes.add(chevron_mesh());
     let material_p0 = materials.add(Color::srgb(0.2, 0.5, 1.0));
     let material_p1 = materials.add(Color::srgb(1.0, 0.3, 0.2));
+    let material_flash = materials.add(Color::srgb(1.0, 1.0, 1.0));
     commands.insert_resource(ShipAssets {
         mesh,
         material_p0,
         material_p1,
+        material_flash,
     });
 }
 
@@ -123,6 +140,67 @@ fn sync_ships(
                         HpBar,
                     ));
                 });
+        }
+    }
+}
+
+fn tick_collision_flash(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut query: Query<(Entity, &mut CollisionFlash)>,
+) {
+    for (entity, mut flash) in &mut query {
+        flash.timer.tick(time.delta());
+        if flash.timer.is_finished() {
+            commands
+                .entity(entity)
+                .insert(MeshMaterial2d(flash.original_material.clone()))
+                .remove::<CollisionFlash>();
+        }
+    }
+}
+
+fn apply_collision_flash(
+    mut commands: Commands,
+    last_result: Res<LastTurnResult>,
+    assets: Res<ShipAssets>,
+    state: Option<Res<CoreGameState>>,
+    existing: Query<(Entity, &ShipVisual, &MeshMaterial2d<ColorMaterial>)>,
+) {
+    let Some(state) = state else { return };
+    let Some(result) = &last_result.result else {
+        return;
+    };
+
+    // Collect ship IDs involved in collisions
+    let mut collision_ships: HashSet<ShipId> = HashSet::new();
+    for event in &result.events {
+        if let ResolvedEvent::Collision { ship_a, ship_b, .. } = event {
+            collision_ships.insert(*ship_a);
+            collision_ships.insert(*ship_b);
+        }
+    }
+
+    for (entity, vis, _current_mat) in &existing {
+        if collision_ships.contains(&vis.ship_id) {
+            // Determine the original material for this ship
+            let ship_owner = state
+                .0
+                .living_ships()
+                .find(|s| s.id == vis.ship_id)
+                .map(|s| s.owner);
+            let original = match ship_owner {
+                Some(PlayerId(0)) => assets.material_p0.clone(),
+                _ => assets.material_p1.clone(),
+            };
+
+            commands.entity(entity).insert((
+                MeshMaterial2d(assets.material_flash.clone()),
+                CollisionFlash {
+                    timer: Timer::from_seconds(0.2, TimerMode::Once),
+                    original_material: original,
+                },
+            ));
         }
     }
 }

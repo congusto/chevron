@@ -5,6 +5,7 @@ use bevy_egui::{EguiContexts, egui};
 use chevron_core::MatchPhase;
 
 use crate::game_mode::GameMode;
+use crate::match_summary::MatchSummary;
 use crate::plugins::network::NetworkChannel;
 use crate::plugins::turn_manager::LastTurnResult;
 use crate::{AppState, CoreGameState};
@@ -17,6 +18,7 @@ impl Plugin for GameOverPlugin {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn game_over_ui(
     mut contexts: EguiContexts,
     core_state: Res<CoreGameState>,
@@ -25,6 +27,7 @@ fn game_over_ui(
     mut exit_events: MessageWriter<AppExit>,
     game_mode: Res<GameMode>,
     network: Res<NetworkChannel>,
+    summary: Res<MatchSummary>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
 
@@ -47,6 +50,28 @@ fn game_over_ui(
         .show(ctx, |ui| {
             ui.heading(&message);
             ui.add_space(10.0);
+
+            ui.separator();
+            ui.label(format!("Turns played: {}", summary.turns_played));
+            ui.add_space(5.0);
+            ui.label(format!(
+                "Player 1 (Blue): dealt {:.0} dmg, destroyed {} ships",
+                summary.damage_dealt[0], summary.ships_destroyed[0]
+            ));
+            ui.label(format!(
+                "Player 2 (Red): dealt {:.0} dmg, destroyed {} ships",
+                summary.damage_dealt[1], summary.ships_destroyed[1]
+            ));
+
+            // MVP
+            if summary.damage_dealt[0] > summary.damage_dealt[1] {
+                ui.label("MVP: Player 1 (Blue)");
+            } else if summary.damage_dealt[1] > summary.damage_dealt[0] {
+                ui.label("MVP: Player 2 (Red)");
+            }
+
+            ui.add_space(10.0);
+            ui.separator();
 
             if ui.button("Play Again").clicked() {
                 last_result.result = None;

@@ -225,5 +225,8 @@ fn draw_fling_feedback(
 
 fn force_color(force: f32, max_force: f32) -> Color {
     let t = (force / max_force).clamp(0.0, 1.0);
-    Color::srgb(t, 1.0 - t, 0.1)
+    let r = 0.2 + t * 0.7;
+    let g = 0.9 - t * 0.7;
+    let b = 0.2;
+    Color::srgb(r, g, b)
 }

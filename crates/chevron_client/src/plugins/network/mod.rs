@@ -1,5 +1,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+#[cfg(target_arch = "wasm32")]
+mod wasm;
 
 use std::sync::Mutex;
 
@@ -38,8 +40,8 @@ impl NetworkChannel {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (url, player_name);
-            bevy::log::warn!("WASM networking not yet implemented");
+            let (tx, rx) = wasm::connect(url.to_string(), player_name.to_string());
+            *self.inner.lock().unwrap() = Some(NetworkChannelInner { tx, rx });
         }
     }
 
@@ -55,10 +57,20 @@ impl NetworkChannel {
 
     pub fn disconnect(&self) {
         *self.inner.lock().unwrap() = None;
+        #[cfg(target_arch = "wasm32")]
+        {
+            wasm::disconnect();
+        }
     }
 }
 
 fn poll_network(channel: Res<NetworkChannel>, mut commands: Commands) {
+    // On WASM, drive the ewebsock polling first
+    #[cfg(target_arch = "wasm32")]
+    {
+        wasm::poll();
+    }
+
     let mut guard = channel.inner.lock().unwrap();
     let Some(inner) = guard.as_ref() else {
         return;
