@@ -6,7 +6,9 @@ use chevron_core::PlayerId;
 use crate::game_mode::{AiDifficulty, GameMode};
 use crate::plugins::ai_opponent::AiThinking;
 use crate::plugins::input::PendingOrders;
-use crate::plugins::turn_manager::TurnConfirmed;
+use crate::plugins::lobby_ui::OnlinePlayerId;
+use crate::plugins::network::NetworkChannel;
+use crate::plugins::turn_manager::{OnlineWaitingForServer, TurnConfirmed};
 use crate::{AppState, CoreGameState};
 
 pub struct HudPlugin;
@@ -17,6 +19,7 @@ impl Plugin for HudPlugin {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn hud_system(
     mut contexts: EguiContexts,
     state: Option<Res<CoreGameState>>,
@@ -24,6 +27,9 @@ fn hud_system(
     mut commands: Commands,
     game_mode: Res<GameMode>,
     ai_thinking: Res<AiThinking>,
+    online_waiting: Res<OnlineWaitingForServer>,
+    online_player: Res<OnlinePlayerId>,
+    network: Res<NetworkChannel>,
 ) {
     let Some(state) = state else { return };
     let Ok(ctx) = contexts.ctx_mut() else { return };
@@ -56,6 +62,20 @@ fn hud_system(
                         ui.label("Your turn (Blue)");
                     }
                 }
+                GameMode::Online => {
+                    if !network.is_connected() {
+                        ui.colored_label(egui::Color32::RED, "Connection lost");
+                    } else if online_waiting.0 {
+                        ui.label("Waiting for opponent...");
+                    } else {
+                        let team = if online_player.0 == Some(chevron_core::PlayerId(0)) {
+                            "Blue"
+                        } else {
+                            "Red"
+                        };
+                        ui.label(format!("Your turn ({})", team));
+                    }
+                }
             }
 
             ui.separator();
@@ -79,6 +99,11 @@ fn hud_system(
     if let GameMode::VsAi { .. } = &*game_mode
         && orders.p0_confirmed
     {
+        return;
+    }
+
+    // In Online mode, don't show actions panel when waiting for server
+    if *game_mode == GameMode::Online && online_waiting.0 {
         return;
     }
 
@@ -112,19 +137,27 @@ fn hud_system(
 
             ui.add_enabled_ui(all_ordered, |ui| {
                 if ui.button("Confirm Turn").clicked() {
-                    if !orders.p0_confirmed {
-                        orders.p0_confirmed = true;
-                        match &*game_mode {
-                            GameMode::Hotseat => {
-                                orders.current_player = PlayerId(1);
-                            }
-                            GameMode::VsAi { .. } => {
-                                // AI will handle P1; don't switch current_player for input
-                                orders.current_player = PlayerId(1);
+                    match &*game_mode {
+                        GameMode::Online => {
+                            // In online mode, send actions immediately and wait
+                            commands.trigger(TurnConfirmed);
+                        }
+                        _ => {
+                            if !orders.p0_confirmed {
+                                orders.p0_confirmed = true;
+                                match &*game_mode {
+                                    GameMode::Hotseat => {
+                                        orders.current_player = PlayerId(1);
+                                    }
+                                    GameMode::VsAi { .. } => {
+                                        orders.current_player = PlayerId(1);
+                                    }
+                                    GameMode::Online => unreachable!(),
+                                }
+                            } else {
+                                commands.trigger(TurnConfirmed);
                             }
                         }
-                    } else {
-                        commands.trigger(TurnConfirmed);
                     }
                 }
             });

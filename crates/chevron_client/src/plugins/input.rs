@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use chevron_core::{PlayerId, ShipAction, ShipId};
 
 use crate::game_mode::GameMode;
+use crate::plugins::lobby_ui::OnlinePlayerId;
 use crate::plugins::ships::ShipVisual;
 use crate::{AppState, CoreGameState};
 
@@ -44,9 +45,17 @@ pub struct FlingState {
     pub dragging: Option<(ShipId, Vec2)>,
 }
 
-fn reset_orders(mut orders: ResMut<PendingOrders>) {
+fn reset_orders(
+    mut orders: ResMut<PendingOrders>,
+    game_mode: Res<GameMode>,
+    online_player: Res<OnlinePlayerId>,
+) {
     orders.orders.clear();
-    orders.current_player = PlayerId(0);
+    if *game_mode == GameMode::Online {
+        orders.current_player = online_player.0.unwrap_or(PlayerId(0));
+    } else {
+        orders.current_player = PlayerId(0);
+    }
     orders.p0_confirmed = false;
 }
 

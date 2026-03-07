@@ -7,6 +7,7 @@ pub enum GameMode {
     VsAi {
         difficulty: AiDifficulty,
     },
+    Online,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

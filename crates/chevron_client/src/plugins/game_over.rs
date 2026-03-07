@@ -4,6 +4,8 @@ use bevy_egui::{EguiContexts, egui};
 
 use chevron_core::MatchPhase;
 
+use crate::game_mode::GameMode;
+use crate::plugins::network::NetworkChannel;
 use crate::plugins::turn_manager::LastTurnResult;
 use crate::{AppState, CoreGameState};
 
@@ -21,13 +23,21 @@ fn game_over_ui(
     mut last_result: ResMut<LastTurnResult>,
     mut next_state: ResMut<NextState<AppState>>,
     mut exit_events: MessageWriter<AppExit>,
+    game_mode: Res<GameMode>,
+    network: Res<NetworkChannel>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
 
     let message = match &core_state.0.phase {
         MatchPhase::Won { winner } => format!("Player {} Wins!", winner.0 + 1),
         MatchPhase::Draw => "Draw!".to_string(),
-        MatchPhase::InProgress => return,
+        MatchPhase::InProgress => {
+            if *game_mode == GameMode::Online && !network.is_connected() {
+                "Connection Lost".to_string()
+            } else {
+                return;
+            }
+        }
     };
 
     egui::Window::new("Game Over")
@@ -40,6 +50,9 @@ fn game_over_ui(
 
             if ui.button("Play Again").clicked() {
                 last_result.result = None;
+                if *game_mode == GameMode::Online {
+                    network.disconnect();
+                }
                 next_state.set(AppState::Menu);
             }
 

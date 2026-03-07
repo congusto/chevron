@@ -2083,9 +2083,11 @@ dependencies = [
  "chevron_ai",
  "chevron_core",
  "ewebsock",
+ "futures-util",
  "rand 0.10.0",
  "serde",
  "serde_json",
+ "tokio",
  "tokio-tungstenite",
 ]
 

@@ -8,8 +8,8 @@ use chevron_core::{GameConfig, GameState};
 
 use game_mode::GameMode;
 use plugins::{
-    AiOpponentPlugin, ArenaPlugin, GameOverPlugin, HudPlugin, InputPlugin, MenuPlugin, ShipPlugin,
-    TurnManagerPlugin,
+    AiOpponentPlugin, ArenaPlugin, GameOverPlugin, HudPlugin, InputPlugin, LobbyUiPlugin,
+    MenuPlugin, NetworkPlugin, ShipPlugin, TurnManagerPlugin,
 };
 
 #[derive(Resource)]
@@ -19,6 +19,7 @@ pub struct CoreGameState(pub GameState);
 pub enum AppState {
     #[default]
     Menu,
+    Lobby,
     Planning,
     Resolving,
     GameOver,
@@ -37,6 +38,7 @@ fn main() {
         .add_plugins(EguiPlugin::default())
         .init_state::<AppState>()
         .init_resource::<GameMode>()
+        .init_resource::<plugins::lobby_ui::OnlinePlayerId>()
         .add_plugins((
             MenuPlugin,
             ArenaPlugin,
@@ -46,6 +48,8 @@ fn main() {
             HudPlugin,
             GameOverPlugin,
             AiOpponentPlugin,
+            NetworkPlugin,
+            LobbyUiPlugin,
         ))
         .add_systems(Startup, (setup_camera, setup_game_state))
         .insert_resource(ClearColor(Color::srgb(0.02, 0.02, 0.08)))

@@ -84,9 +84,13 @@ fn menu_ui(
 
             ui.add_space(5.0);
 
-            ui.add_enabled_ui(false, |ui| {
-                ui.add_sized(button_size, egui::Button::new("Online (coming soon)"));
-            });
+            if ui
+                .add_sized(button_size, egui::Button::new("Online"))
+                .clicked()
+            {
+                *game_mode = GameMode::Online;
+                next_state.set(AppState::Lobby);
+            }
         });
 }
 
