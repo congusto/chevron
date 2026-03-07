@@ -30,10 +30,29 @@ pub struct LobbyState {
 impl Default for LobbyState {
     fn default() -> Self {
         Self {
-            server_url: "ws://localhost:8080/ws".to_string(),
+            server_url: default_server_url(),
             player_name: format!("Player_{}", rand::random::<u16>()),
             status: LobbyStatus::Idle,
         }
+    }
+}
+
+/// Returns `wss://` when served over HTTPS (e.g. Cloud Run / GitHub Pages) so
+/// the browser doesn't block the connection as mixed content. Falls back to
+/// `ws://` for local dev over HTTP.
+fn default_server_url() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let is_https = web_sys::window()
+            .and_then(|w| w.location().protocol().ok())
+            .map(|p| p == "https:")
+            .unwrap_or(false);
+        let scheme = if is_https { "wss" } else { "ws" };
+        format!("{scheme}://localhost:3000/ws")
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        "ws://localhost:3000/ws".to_string()
     }
 }
 
