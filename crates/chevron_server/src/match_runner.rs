@@ -4,7 +4,7 @@ use chevron_core::{
     GameState, PlayerActions, PlayerId, ServerMessage, ShipAction, ShipId, resolve_turn,
 };
 use tokio::sync::mpsc;
-use tracing::{error, info};
+use tracing::{debug, error, info};
 
 /// Server-side match state, coordinating turn resolution for two players.
 pub struct Match {
@@ -78,6 +78,14 @@ impl Match {
         match resolve_turn(&self.state, &both_actions, seed) {
             Ok(turn_result) => {
                 self.state = turn_result.new_state.clone();
+                let living: Vec<_> = self.state.living_ships().map(|s| (s.owner, s.hp)).collect();
+                debug!(
+                    match_id = %self.match_id,
+                    turn = self.state.turn.0,
+                    ships_alive = living.len(),
+                    events = turn_result.events.len(),
+                    "turn resolved"
+                );
 
                 // Broadcast turn result.
                 for tx in &self.player_txs {

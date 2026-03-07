@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use chevron_core::{GameConfig, GameState, PlayerId, ServerMessage, ShipAction, ShipId};
 use tokio::sync::mpsc;
+use tracing::info;
 
 use crate::match_runner::Match;
 
@@ -57,6 +58,7 @@ impl Lobby {
         });
 
         if self.players.len() == 1 {
+            info!(name = %self.players[0].name, "player waiting for opponent");
             // Still waiting for a second player.
             let _ = self.players[0]
                 .tx
@@ -67,6 +69,12 @@ impl Lobby {
 
         // Two players — start the match.
         let state = GameState::new(self.match_config.clone());
+        info!(
+            p0 = %self.players[0].name,
+            p1 = %self.players[1].name,
+            ships = state.ships.len(),
+            "match starting"
+        );
 
         // Broadcast MatchStarted to both.
         for slot in &self.players {
