@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8"/>
+    <title>Chevron: Space Ram</title>
+    <link rel="icon" href="/chevron/favicon-f10ac7ad1bda9a85.svg" integrity="sha384-3swFzfx5Ea7RJiDUMVdHxEUTXdU/3AIci+5uuWHknk2oX12Q49TIcGOUfhZdXMmX"/>
+    <style>
+      * { margin: 0; padding: 0; }
+      html, body { width: 100%; height: 100%; overflow: hidden; background: #050508; }
+      canvas { display: block; width: 100% !important; height: 100% !important; }
+    </style>
+  <link rel="modulepreload" href="/chevron/chevron_client-46e45a8622678479.js" crossorigin="anonymous" integrity="sha384-gkbAhZIQF5cv3TaiUWoP8xgi4KChJghGFWnOI32QGEaPEd3p6TxtT0gJTGv8VnMZ"><link rel="preload" href="/chevron/chevron_client-46e45a8622678479_bg.wasm" crossorigin="anonymous" integrity="sha384-/oCcRl6szoBBsy/u3p+HF8rBeTyl3SHxqFEgQD0qDLDg2ut+mnlne7fIpZgeI66/" as="fetch" type="application/wasm"></head>
+  <body>
+    <!-- trunk replaces this -->
+  
+<script type="module">
+import init, * as bindings from '/chevron/chevron_client-46e45a8622678479.js';
+const wasm = await init({ module_or_path: '/chevron/chevron_client-46e45a8622678479_bg.wasm' });
+
+
+window.wasmBindings = bindings;
+
+
+dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
+
+</script></body>
+</html>
