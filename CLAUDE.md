@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Chevron: Space Ram** — a simultaneous-turn tactical space combat game in Rust. See `docs/game_design.md` for mechanics, `docs/architecture.md` for tech stack decisions, and `docs/code_plan.md` for the phased implementation plan.
 
-Phases 0–4 are complete. See `docs/code_plan.md` for remaining phases (5–7).
+Phases 0–7 are complete. See `docs/code_plan.md` for Phase 8 (Cloud Run + Firestore persistence).
 
 ## Commands
 
@@ -66,4 +66,5 @@ Never batch up changes without an intermediate green state. For `chevron_core` i
 - **`bincode` 2.0**: use `bincode::serde::encode_to_vec(&val, bincode::config::standard())` and `bincode::serde::decode_from_slice::<T,_>(&bytes, config)` — not the 1.x `serialize`/`deserialize` functions.
 - **glam version mismatch**: `chevron_core` uses `glam 0.32`; Bevy 0.18 bundles `glam 0.30`. They are incompatible types. Convert via `.x`/`.y` field access when crossing the boundary.
 - **Bevy 0.18 events**: `EventWriter`/`EventReader` removed. Use `commands.trigger(MyEvent)` + `app.add_observer(handler)`.
+- **bevy_egui 0.39 scheduling**: egui systems must run in `EguiPrimaryContextPass`, NOT `Update`. Non-egui systems (keyboard input, gizmos) stay in `Update`. Mixing these in one `add_systems` call requires splitting them across two calls.
 - **`GreedyAi` arena safety**: cap thrust force so the intended destination stays within arena bounds. The resolver zeros out a ship's force when its position is arena-clamped, which silently removes all damage.

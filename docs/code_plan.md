@@ -872,6 +872,608 @@ just deploy-client
 
 ---
 
+## Phase 8 — Cloud Run Deployment & Firestore Persistence
+
+**Goal**: Deploy the server to GCP Cloud Run with a CI/CD pipeline, and add Firestore-backed match persistence so active matches survive container restarts and redeploys.
+
+### Tasks
+
+#### 8A — Containerise the Server
+
+1. **`Dockerfile`** at the repo root:
+   ```dockerfile
+   # Build stage
+   FROM rust:1.87-slim AS builder
+   WORKDIR /app
+   COPY . .
+   RUN cargo build --release -p chevron_server
+
+   # Runtime stage
+   FROM debian:bookworm-slim
+   RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*
+   COPY --from=builder /app/target/release/chevron_server /usr/local/bin/
+   EXPOSE 8080
+   CMD ["chevron_server", "--port", "8080"]
+   ```
+
+2. **`$PORT` env var support** — Cloud Run injects the port via `$PORT`. Update `main.rs` to read it:
+   ```rust
+   #[arg(long, default_value = "8080", env = "PORT")]
+   port: u16,
+   ```
+
+3. **`.dockerignore`** — exclude `target/`, `.git/`, and `docs/` to keep build context small.
+
+#### 8B — CI Pipeline (GitHub Actions)
+
+4. **`.github/workflows/ci.yml`** — runs on every push and pull request:
+   - `cargo fmt --all --check`
+   - `cargo clippy --workspace -- -D warnings`
+   - `cargo test --workspace --test-threads=1` (server integration tests require sequential execution)
+
+5. **`.github/workflows/deploy.yml`** — runs on push to `main` only:
+   - Authenticate to GCP via Workload Identity Federation (keyless — no long-lived service account JSON in secrets).
+   - Build and push image to Artifact Registry: `REGION-docker.pkg.dev/PROJECT/chevron/server:SHA`.
+   - Deploy to Cloud Run:
+     ```bash
+     gcloud run deploy chevron-server \
+       --image REGION-docker.pkg.dev/PROJECT/chevron/server:$SHA \
+       --region REGION \
+       --platform managed \
+       --allow-unauthenticated \
+       --timeout 3600 \
+       --min-instances 0 \
+       --max-instances 1
+     ```
+   - `--max-instances 1` enforces the single-match-at-a-time constraint at the infrastructure level.
+   - `--timeout 3600` prevents Cloud Run from cutting long matches at the default 5-minute limit.
+
+#### 8C — Firestore Match Persistence
+
+The goal is that an active match survives a container restart or redeploy. Clients reconnect with their `match_id` and resume seamlessly.
+
+6. **Add `google-cloud-firestore` (or `firestore` crate) to `chevron_server/Cargo.toml`**. Feature-gate it behind `persistence` so local dev without GCP credentials still works:
+   ```toml
+   [features]
+   default = []
+   persistence = ["dep:google-cloud-firestore"]
+   ```
+
+7. **`crates/chevron_server/src/store.rs`** — a thin persistence trait so the match runner doesn't care about the backend:
+   ```rust
+   #[async_trait]
+   pub trait MatchStore: Send + Sync {
+       async fn save(&self, match_id: &str, state: &GameState) -> Result<(), StoreError>;
+       async fn load(&self, match_id: &str) -> Result<Option<GameState>, StoreError>;
+       async fn delete(&self, match_id: &str) -> Result<(), StoreError>;
+   }
+   ```
+   Provide two implementations:
+   - `MemoryStore` — `HashMap` behind a `Mutex`, used in tests and local dev (no feature flag needed).
+   - `FirestoreStore` — writes the bincode-encoded `GameState` as a base64 blob to a Firestore document at `matches/{match_id}`. Gated behind the `persistence` feature.
+
+8. **Wire the store into `AppState`**:
+   ```rust
+   pub struct AppState {
+       pub lobby: Mutex<Lobby>,
+       pub active_match: Mutex<Option<Match>>,
+       pub store: Arc<dyn MatchStore>,
+   }
+   ```
+   `build_app` takes a `store: Arc<dyn MatchStore>` parameter. `main.rs` selects the implementation based on whether the `persistence` feature is compiled in and a `FIRESTORE_PROJECT_ID` env var is set.
+
+9. **Persist on every turn result** — in `match_runner.rs`, after `resolve_turn` succeeds and before broadcasting `TurnResult` to clients, call `store.save(match_id, &new_state).await`. On match over, call `store.delete(match_id).await`.
+
+10. **Reconnect flow** — extend `ClientMessage::JoinLobby` to carry an optional `resume_match_id: Option<String>`. If provided, `network.rs` calls `store.load(match_id)` and re-sends `MatchStarted { initial_state }` to the reconnecting client so they can resume from the last committed turn. If not found, treat as a fresh join.
+
+#### 8D — Justfile & Local Dev
+
+11. **Add deploy tasks to `justfile`**:
+    ```just
+    docker-build:
+        docker build -t chevron-server .
+
+    docker-run: docker-build
+        docker run -p 8080:8080 chevron-server
+
+    deploy-server:
+        gcloud run deploy chevron-server \
+            --source . \
+            --region us-central1 \
+            --allow-unauthenticated \
+            --timeout 3600 \
+            --max-instances 1
+    ```
+    `gcloud run deploy --source .` uses Cloud Build to build the image remotely — no local Docker daemon required.
+
+### Tests
+
+- **`MemoryStore` unit tests**: save → load roundtrip, delete removes the entry, load on missing key returns `None`.
+- **`FirestoreStore` integration test**: skipped unless `FIRESTORE_PROJECT_ID` and `FIRESTORE_EMULATOR_HOST` env vars are set (use the Firestore emulator locally).
+- **Reconnect integration test**: start a match, simulate one turn, drop the client connection, reconnect with `resume_match_id`, assert the client receives `MatchStarted` with the post-turn state.
+- **Existing server integration tests** must continue to pass — they use `MemoryStore` and are unaffected by the `persistence` feature.
+
+### Artifact
+
+**A deployed server on Cloud Run.** `git push` to `main` triggers CI (test + lint), then CD (build image, push to Artifact Registry, deploy to Cloud Run). Active matches persist across deploys. The `just deploy-server` command lets you deploy manually from a local machine without CI.
+
+### Verification
+
+```bash
+# Local smoke test with Docker:
+just docker-run
+# In another terminal:
+websocat ws://localhost:8080/ws  # or point the Bevy client at it
+
+# Check CI passes on push to main, then:
+curl https://YOUR-CLOUD-RUN-URL/health   # → "ok"
+
+# Reconnect test:
+# 1. Start a match, resolve one turn
+# 2. Restart the server container (or redeploy)
+# 3. Reconnect with resume_match_id — verify state is restored
+```
+
+---
+
+## Phase 9 — Match Configuration & Customisation
+
+**Goal**: Players can tune a match before it starts — number of ships, turn timer, fog of war, and hazards — via an in-client config screen. The server honours the config and broadcasts it to all participants.
+
+### Background
+
+`GameConfig` already holds tuning constants but is fixed at startup. This phase makes it a first-class negotiated parameter: one player proposes a config in the lobby, the other accepts, and the server creates the match with those settings. AI self-play and the simulation harness both pick up the same config struct.
+
+### Tasks
+
+#### 9A — Extend `GameConfig` in `chevron_core`
+
+1. Add fields to `GameConfig` in `crates/chevron_core/src/config.rs`:
+   ```rust
+   pub ships_per_player: u8,          // default 3, range 1–6
+   pub turn_timer_secs: Option<u32>,  // None = unlimited; Some(n) = n seconds per turn
+   pub fog_of_war: bool,              // default false; enables Phase 12 filtering
+   pub hazards_enabled: bool,         // default false; enables Phase 11 asteroids
+   ```
+   Keep all existing fields. Add a `GameConfig::default()` impl that reproduces the current hardcoded values plus the new field defaults.
+
+2. Add validation: `GameConfig::validate() -> Result<(), ConfigError>` — rejects configs where `ships_per_player == 0` or `turn_timer_secs == Some(0)`.
+
+3. Add `ConfigError` to `error.rs` using `thiserror`.
+
+#### 9B — Protocol Changes in `chevron_core`
+
+4. Extend `ClientMessage` in `protocol.rs`:
+   ```rust
+   ClientMessage::ProposeConfig { config: GameConfig }
+   ClientMessage::AcceptConfig
+   ```
+
+5. Extend `ServerMessage`:
+   ```rust
+   ServerMessage::ConfigProposed { config: GameConfig }  // broadcast when host proposes
+   ServerMessage::ConfigAccepted                         // broadcast when guest accepts
+   ```
+   `MatchStarted` already carries `initial_state: GameState`; the config is embedded in `GameState::config`, so no extra field needed.
+
+#### 9C — Server Lobby Changes
+
+6. In `chevron_server/src/lobby.rs`, track a `pending_config: Option<GameConfig>` on the lobby. When the host sends `ProposeConfig`, store it and broadcast `ConfigProposed` to all connected clients. When the guest sends `AcceptConfig`, advance to match creation using the pending config (falling back to `GameConfig::default()` if none was proposed).
+
+7. If `turn_timer_secs` is `Some(n)`, start a per-turn `tokio::time::sleep` in `match_runner.rs`. When the timer fires, auto-submit `ShipAction::Hold` for any ships whose player has not yet submitted actions for that turn. Log the timeout with `tracing::warn!`.
+
+#### 9D — Client Config Screen
+
+8. Add a new `AppState::ConfigScreen` variant (between `MainMenu` and `InGame`/`Lobby`).
+
+9. Add `config_screen.rs` plugin under `chevron_client/src/plugins/`. Render an egui panel (in `EguiPrimaryContextPass`) with:
+   - **Ships per player**: numeric stepper, 1–6.
+   - **Turn timer**: toggle + text field for seconds (disabled when toggled off).
+   - **Fog of war**: checkbox (greyed out with tooltip "Coming in a future phase" until Phase 12 is complete; the field is still sent so the server accepts it).
+   - **Hazards**: checkbox (same treatment until Phase 11).
+   - **"Start with these settings"** button → sends `ProposeConfig` then `AcceptConfig` in local/AI mode, or `ProposeConfig` and waits in online mode.
+   - **"Use defaults"** button → skips to game with `GameConfig::default()`.
+
+10. Show the config screen when starting a local game (vs AI or hotseat). In online mode, the host sees the full editor; the guest sees a read-only summary with an "Accept" button.
+
+#### 9E — AI Harness & CLI
+
+11. Update `chevron_ai/src/harness.rs` `run_match()` to accept an optional `GameConfig` parameter (default to `GameConfig::default()`). Pass it to `GameState::new(config)`.
+
+12. Update `simulate.rs` CLI flags to expose `--ships-per-player <N>` and `--turn-timer <secs>`.
+
+### Tests
+
+- `GameConfig::validate()` unit tests: valid configs pass, zero ships and zero timer fail.
+- `ProposeConfig` / `AcceptConfig` round-trip serialization test.
+- Server integration test: host proposes 5 ships, guest accepts, verify `initial_state.ships` count is 10.
+- Harness test: `run_match()` with `ships_per_player = 1` completes without panic.
+
+### Artifact
+
+**A pre-match config screen.** Before starting a game, players can dial in ships, timers, and toggle upcoming features. Defaults reproduce the existing Phase 7 experience exactly, so nothing regresses.
+
+---
+
+## Phase 10 — Replay System
+
+**Goal**: Every match is automatically recorded. Replays can be saved to disk (or memory in WASM) and played back in the client with play/pause/step controls.
+
+### Background
+
+Because `chevron_core` is a pure deterministic function — `resolve_turn(state, actions, seed) → TurnResult` — a complete replay is just the initial state plus an ordered list of `(actions, seed)` pairs. Re-running the resolver from scratch reconstructs every intermediate state exactly. No delta compression, no state snapshots beyond the first.
+
+### Tasks
+
+#### 10A — `Replay` Type in `chevron_core`
+
+1. Add `crates/chevron_core/src/replay.rs`:
+   ```rust
+   #[derive(Debug, Clone, Serialize, Deserialize)]
+   pub struct ReplayTurn {
+       pub actions: Vec<PlayerActions>,  // one per player
+       pub seed: u64,
+   }
+
+   #[derive(Debug, Clone, Serialize, Deserialize)]
+   pub struct Replay {
+       pub version: u32,          // schema version, start at 1
+       pub config: GameConfig,
+       pub initial_state: GameState,
+       pub turns: Vec<ReplayTurn>,
+   }
+   ```
+
+2. Add `Replay::reconstruct(&self) -> Vec<GameState>` — replays all turns in order, returning a `Vec` where index 0 is `initial_state` and index `n` is the state after turn `n`. Useful for the viewer to seek to any turn instantly.
+
+3. Add `Replay::validate(&self) -> Result<(), ReplayError>` — re-runs the resolver and checks the final state matches `turns.last()`. Guards against corrupt replays.
+
+4. Re-export `Replay`, `ReplayTurn`, `ReplayError` from `lib.rs`.
+
+#### 10B — Server Records Replays
+
+5. In `chevron_server/src/match_runner.rs`, build a `Replay` incrementally: capture `initial_state` at match start, push a `ReplayTurn` after each `resolve_turn` call. On match over, serialise the replay to JSON (`serde_json::to_string_pretty`) and write it to `replays/<match_id>.json` (create the directory if it doesn't exist). Log the path with `tracing::info!`.
+
+6. Extend `ServerMessage`:
+   ```rust
+   ServerMessage::ReplayAvailable { match_id: String }
+   ```
+   Sent to both clients after `MatchOver`. Clients can request the replay file via a new HTTP endpoint.
+
+7. Add `GET /replays/:match_id` to the axum router in `main.rs` — returns the replay JSON file. Returns 404 if not found.
+
+#### 10C — Client Replay Viewer
+
+8. Add `AppState::ReplayViewer` variant.
+
+9. Add `replay_viewer.rs` plugin. State:
+   ```rust
+   #[derive(Resource)]
+   struct ReplayViewerState {
+       replay: Replay,
+       states: Vec<GameState>,   // pre-reconstructed on load
+       current_turn: usize,
+       playing: bool,
+       playback_timer: Timer,    // fires every ~0.8s when playing
+   }
+   ```
+
+10. Viewer controls (egui in `EguiPrimaryContextPass`):
+    - **|◀** (first turn), **◀** (prev turn), **▶/⏸** (play/pause), **▶|** (next turn), **▶|** (last turn).
+    - Turn counter: "Turn 3 / 7".
+    - **"Load replay"** button — opens a file dialog (native: `rfd` crate; WASM: `<input type="file">`). Parse JSON into `Replay`, call `Replay::reconstruct()`, enter viewer.
+    - **"Save replay"** button — only active when `ReplayAvailable` was received; downloads the JSON.
+
+11. The viewer renders each state using the existing `arena.rs` and `ships.rs` plugins (read from `ReplayViewerState::states[current_turn]`). No fling input is active. All ships rendered as their final positions for that turn.
+
+12. Add **"Watch replay"** button to the match summary / game-over screen. If a replay is in memory (offline match), it's available immediately. If online, wait for `ReplayAvailable` then enable the button.
+
+#### 10D — Offline Match Auto-Record
+
+13. In the AI opponent plugin (`ai_opponent.rs`) and the hotseat turn manager, build the `Replay` in a Bevy `Resource` alongside the match. On match over, write to `replays/local_<timestamp>.json` (native only; skip silently on WASM).
+
+### Tests
+
+- `Replay::reconstruct()` — replay a known 3-turn match, assert final state matches expected.
+- `Replay::validate()` — a mutated turn seed causes validation to return `Err`.
+- Serialization round-trip: `Replay → JSON → Replay` preserves all fields.
+- Server integration test: complete a match, assert `GET /replays/<match_id>` returns 200 with valid JSON.
+
+### Artifact
+
+**Watchable match replays.** Every completed match produces a `.json` replay file. Load it in the client and scrub through every turn with the viewer controls. Share the file with anyone who has the client build.
+
+---
+
+## Phase 11 — Environmental Hazards (Asteroids)
+
+**Goal**: The arena contains asteroids — static obstacles that block movement, deal collision damage, and can be destroyed by sufficiently powerful rams. Hazards make positioning richer and create natural chokepoints.
+
+### Background
+
+Asteroids participate in the resolver's existing collision detection: a ship's movement segment is checked against asteroid circles the same way it's checked against other ships. The main difference is asteroids don't move (no scatter, no thrust), and damage is one-directional — the ship takes damage from its own remaining force, not the asteroid's. Asteroids can optionally be destructible (they have HP) or indestructible (infinite HP).
+
+### Tasks
+
+#### 11A — `Hazard` Types in `chevron_core`
+
+1. Add `crates/chevron_core/src/hazard.rs`:
+   ```rust
+   pub type HazardId = u16;
+
+   #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+   pub enum HazardKind {
+       Asteroid { hp: f32 },       // destructible
+       DeepSpaceRock,              // indestructible (hp = f32::INFINITY conceptually)
+   }
+
+   #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+   pub struct Hazard {
+       pub id: HazardId,
+       pub position: Vec2,
+       pub radius: f32,            // collision radius in arena units
+       pub kind: HazardKind,
+   }
+   ```
+
+2. Add `hazards: Vec<Hazard>` to `GameState`. `GameState::new(config)` populates an empty `Vec`; hazards are injected by the server or client when starting a match with `hazards_enabled = true`.
+
+3. Add `HazardDamageEvent { ship_id: ShipId, hazard_id: HazardId, damage: f32 }` and `HazardDestroyedEvent { hazard_id: HazardId }` to `event.rs`.
+
+#### 11B — Resolver Integration
+
+4. In `resolve.rs`, after computing each ship's scattered final position and before ship-vs-ship collision detection, run `detect_hazard_collisions`:
+   - For each ship that is thrusting, check its movement segment against all hazard circles.
+   - Use the same closest-point-of-approach logic as ship-vs-ship, but only the ship moves.
+   - On intersection: the ship stops at the collision point (its final position becomes the collision point, clamped to arena bounds); the ship takes `remaining_force_at_collision * DAMAGE_MULTIPLIER` damage; if the hazard is `Asteroid`, reduce its HP by the same amount.
+   - If hazard HP ≤ 0, add it to a `destroyed_hazards` set and emit `HazardDestroyedEvent`. Remove destroyed hazards from `new_state.hazards`.
+   - A ship already stopped by a hazard collision is skipped in ship-vs-ship collision (it has zero remaining force).
+
+5. Return `HazardDamageEvent`s and `HazardDestroyedEvent`s in `TurnResult`.
+
+6. Sort hazard iteration by `HazardId` for deterministic order.
+
+#### 11C — Default Hazard Layouts
+
+7. Add `crates/chevron_core/src/hazard_presets.rs` with two preset layouts:
+   - `asteroid_belt(config: &GameConfig) -> Vec<Hazard>` — a diagonal band of 6–8 asteroids across the arena centre.
+   - `fortress(config: &GameConfig) -> Vec<Hazard>` — a ring of 8 indestructible rocks around the arena centre.
+
+8. In `GameState::new()`, if `config.hazards_enabled` is true, populate `hazards` using `asteroid_belt` by default. The map editor (Phase 13) will override this.
+
+#### 11D — Client Rendering
+
+9. In `chevron_client/src/plugins/arena.rs`, add a `spawn_hazards` system that runs `OnEnter(AppState::InGame)`. For each hazard in the initial state, spawn a Bevy entity with:
+   - `Mesh2d` — an approximate polygon (8-sided for asteroids, jagged for rocks). Use `RegularPolygon` mesh with `sides: 7` as a reasonable asteroid shape.
+   - `MeshMaterial2d` — grey-brown colour (`Color::srgb(0.55, 0.45, 0.35)`).
+   - Transform scaled to `hazard.radius`.
+   - `HazardVisual { hazard_id: HazardId }` component.
+
+10. Add a `sync_hazards` system in `Update`: remove entities whose `hazard_id` is no longer in the current `GameState::hazards` (destroyed). Animate destruction with a brief scale-to-zero tween (use a `DestroyedTimer(Timer)` component, not a third-party tween crate).
+
+11. Add HP bar rendering for destructible asteroids (same pattern as ship HP bars).
+
+#### 11E — Config Screen Integration
+
+12. Wire the **Hazards** checkbox in the config screen (Phase 9) to actually enable hazards now that they exist. Remove the "coming soon" greyed-out state.
+
+### Tests
+
+- Hazard collision stops ship at correct position (scatter set to 0.0 for determinism).
+- Hazard damage calculation matches `remaining_force * DAMAGE_MULTIPLIER`.
+- Asteroid HP depletes correctly; asteroid is removed from state when HP ≤ 0.
+- Indestructible rock takes no HP damage.
+- `HazardId` iteration is deterministic across runs.
+- Serialization round-trip for `GameState` with hazards.
+- AI harness: 1000-match sim with `hazards_enabled = true` completes without panic.
+
+### Artifact
+
+**Asteroid fields.** Start a match with hazards enabled and navigate around (or through) a diagonal belt of destructible asteroids. High-force rams obliterate them; glancing blows chip their HP. Positioning now has a spatial dimension beyond "where is the enemy."
+
+---
+
+## Phase 12 — Fog of War
+
+**Goal**: Each player can only see enemy ships and hazards within their sensor range. Ships outside sensor range are invisible — their position is unknown until they come close enough. This transforms the game from perfect information to a game of hidden positioning and scouting.
+
+### Background
+
+The server already has full game state. Fog of war is purely a **server-side filtering concern**: instead of broadcasting the raw `GameState`, the server sends each player a `GameStateView` that omits or redacts entities beyond their sensor range. The `chevron_core` resolver still operates on the full state. Only presentation is filtered.
+
+### Tasks
+
+#### 12A — `GameStateView` in `chevron_core`
+
+1. Add `crates/chevron_core/src/view.rs`:
+   ```rust
+   #[derive(Debug, Clone, Serialize, Deserialize)]
+   pub enum ShipVisibility {
+       Visible(Ship),
+       LastKnown { position: Vec2, turn_last_seen: TurnNumber },
+       Unknown,  // never seen or too long ago to show ghost
+   }
+
+   #[derive(Debug, Clone, Serialize, Deserialize)]
+   pub struct GameStateView {
+       pub turn: TurnNumber,
+       pub viewer_id: PlayerId,
+       pub own_ships: Vec<Ship>,                           // always full data
+       pub enemy_ships: Vec<(ShipId, ShipVisibility)>,    // filtered
+       pub hazards: Vec<Hazard>,                           // only visible hazards
+       pub match_phase: MatchPhase,
+   }
+   ```
+
+2. Add `GameState::to_view(viewer_id: PlayerId, config: &GameConfig) -> GameStateView` — computes visibility based on `config.sensor_range`. If `config.fog_of_war` is false, all entities are `Visible`. If true, filter by distance from any of the viewer's living ships.
+
+3. Add `sensor_range: f32` to `GameConfig` (default: `f32::MAX`, i.e. full visibility). Validate in `GameConfig::validate()` that it's positive.
+
+4. Add `ghost_turn_limit: u32` to `GameConfig` (default: 3) — how many turns a `LastKnown` ghost persists before becoming `Unknown`.
+
+#### 12B — Server Sends Per-Player Views
+
+5. In `match_runner.rs`, replace the `ServerMessage::TurnResult { new_state }` broadcast with two separate sends:
+   - Player 1 receives `TurnResult { view: new_state.to_view(player1_id, &config) }`.
+   - Player 2 receives `TurnResult { view: new_state.to_view(player2_id, &config) }`.
+
+6. Similarly, `MatchStarted` sends each player their own `GameStateView` (not the full state) when `fog_of_war` is enabled.
+
+7. The resolver still uses `GameState` (full information) internally. `GameStateView` never enters `resolve.rs`.
+
+8. Track `last_seen: HashMap<ShipId, TurnNumber>` per player in `match_runner.rs` to compute `LastKnown` and `Unknown` thresholds.
+
+#### 12C — Client Rendering
+
+9. Extend the client `CoreGameState` resource to store `GameStateView` instead of `GameState` when online (fog enabled). In local/AI mode, derive a full-visibility view from `GameState` by calling `to_view` with `fog_of_war: false`.
+
+10. In `ships.rs`, add a `FogState` component:
+    ```rust
+    enum FogState { Visible, Ghost { alpha: f32 }, Hidden }
+    ```
+    Update ship mesh alpha and HP bar visibility based on `FogState` each frame.
+
+11. `LastKnown` ghost ships render at their last known position with 40% opacity and a dashed outline (shader or mesh trick — a transparent mesh overlay). No HP bar.
+
+12. `Unknown` ships: entity still exists in Bevy ECS (to avoid flicker on re-entry), but `Visibility::Hidden`.
+
+13. During the fling order phase, the player can still fling toward a ghost position — the intention is valid even if the target has moved.
+
+#### 12D — Config Screen Integration
+
+14. Wire the **Fog of War** checkbox in the config screen. Remove the "coming soon" state. Show a **Sensor range** slider (50–1000 units) that appears when fog is enabled. `sensor_range = 1000` is effectively full visibility.
+
+### Tests
+
+- `GameState::to_view()` with `fog_of_war: false` returns all ships as `Visible`.
+- `to_view()` with a ship 600 units away and `sensor_range: 500` returns `LastKnown` or `Unknown`.
+- Ghost expiry: after `ghost_turn_limit` turns without sighting, enemy becomes `Unknown`.
+- Own ships are always `Visible` regardless of sensor range.
+- Serialization round-trip for `GameStateView`.
+- AI harness: `run_match()` with `fog_of_war: true` — AI receives `GameStateView`, must handle `Unknown` enemies gracefully (e.g., `GreedyAi` falls back to last known position or arena centre).
+
+### Artifact
+
+**Fog of war.** Enable it in the config screen and your opponent's ships vanish until they come within sensor range. Ghosts linger briefly at the last known position then fade. The tactical puzzle shifts from "where should I aim" to "where *is* the enemy."
+
+---
+
+## Phase 13 — Map Editor
+
+**Goal**: An in-client visual editor lets players place asteroids, define starting zones, and set arena dimensions. Custom maps are saved as JSON and loaded when starting a match. Several built-in presets ship with the game.
+
+### Background
+
+Phase 11 introduced hazards and `hazard_presets.rs`. Phase 13 makes those presets editable by the player and adds arena-layout as a first-class concept separate from `GameConfig` (which holds rules, not geometry).
+
+### Tasks
+
+#### 13A — `MapLayout` in `chevron_core`
+
+1. Add `crates/chevron_core/src/map.rs`:
+   ```rust
+   #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+   pub struct StartZone {
+       pub center: Vec2,
+       pub spread: f32,   // ships spread this far apart along the perpendicular axis
+   }
+
+   #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+   pub struct HazardDef {
+       pub position: Vec2,
+       pub radius: f32,
+       pub kind: HazardKind,
+   }
+
+   #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+   pub struct MapLayout {
+       pub name: String,
+       pub arena_width: f32,
+       pub arena_height: f32,
+       pub hazard_defs: Vec<HazardDef>,
+       pub start_zones: [StartZone; 2],
+   }
+   ```
+
+2. Add `MapLayout::to_hazards(&self) -> Vec<Hazard>` — assigns sequential `HazardId`s starting from 0.
+
+3. Add `MapLayout::place_ships(&self, config: &GameConfig) -> (Vec<Vec2>, Vec<Vec2>)` — returns starting positions for each player's ships, evenly spaced within their `StartZone`. Replaces the hardcoded edge-placement logic in `GameState::new()`.
+
+4. Add built-in presets as constants in `map.rs`:
+   - `MapLayout::open_field()` — empty arena, ships on opposite edges. Reproduces current default.
+   - `MapLayout::asteroid_belt()` — diagonal band of 7 destructible asteroids.
+   - `MapLayout::fortress()` — ring of 8 indestructible rocks around the centre.
+   - `MapLayout::tight_quarters()` — smaller 600×600 arena with several clustered asteroids.
+
+5. `GameState::new_from_map(config: &GameConfig, map: &MapLayout) -> GameState` — replaces `GameState::new()` for map-aware initialisation. `GameState::new()` remains as a convenience wrapper calling `new_from_map` with `MapLayout::open_field()`.
+
+#### 13B — Editor Plugin
+
+6. Add `AppState::MapEditor` variant.
+
+7. Add `map_editor.rs` plugin. Editor state:
+   ```rust
+   #[derive(Resource)]
+   struct MapEditorState {
+       layout: MapLayout,
+       selected_tool: EditorTool,
+       selected_hazard: Option<usize>,  // index into layout.hazard_defs
+   }
+
+   #[derive(Debug, Clone, PartialEq)]
+   enum EditorTool { PlaceAsteroid, PlaceRock, EraseHazard, MoveStartZone(usize) }
+   ```
+
+8. Render the arena preview using the existing mesh rendering code (share `arena.rs` logic). In the editor, ships are replaced by translucent start-zone rectangles.
+
+9. Left-click in arena:
+   - `PlaceAsteroid`/`PlaceRock`: add a `HazardDef` at the cursor world position. Radius set by a slider in the egui sidebar (default 30.0).
+   - `EraseHazard`: remove the hazard nearest the cursor (within click radius).
+   - `MoveStartZone(i)`: drag to reposition zone centre.
+
+10. Egui sidebar (in `EguiPrimaryContextPass`):
+    - **Tool selector** — radio buttons for the four tools.
+    - **Hazard radius** slider.
+    - **Arena size** — width/height numeric inputs (300–2000, step 50).
+    - **Map name** text field.
+    - **Presets** dropdown — loads one of the four built-in layouts into the editor.
+    - **Save map** — serialise `MapLayout` to JSON. Native: write to `maps/<name>.json`. WASM: trigger browser download.
+    - **Load map** — file picker (native: `rfd`; WASM: `<input type="file">`).
+    - **Play with this map** — transition to config screen with the map queued.
+
+11. Add **"Edit map"** button to the main menu and config screen. Transition to `AppState::MapEditor`, pre-loading the current map (or `MapLayout::open_field()` if none).
+
+#### 13C — Server & Online Map Sharing
+
+12. When the host sends `ProposeConfig`, also send the map layout:
+    ```rust
+    ClientMessage::ProposeConfig { config: GameConfig, map: MapLayout }
+    ```
+    The server stores the `MapLayout` alongside the config and uses `GameState::new_from_map(config, map)` to initialise the match. Guest receives `ConfigProposed { config, map }` and can preview the map before accepting.
+
+13. Extend the server's `GET /replays/:match_id` response to include the map layout so replays can be viewed with the correct arena geometry.
+
+#### 13D — Replace Hardcoded Layout
+
+14. Remove the hardcoded starting position logic from `GameState::new()` and `GameState::new_from_map()`. The only source of ship starting positions is `MapLayout::place_ships()`.
+
+15. Update all existing tests that construct `GameState::new(config)` — they now use `MapLayout::open_field()` implicitly and should pass unchanged.
+
+### Tests
+
+- `MapLayout::to_hazards()` assigns sequential `HazardId`s.
+- `MapLayout::place_ships()` with `ships_per_player = 3` returns 3 distinct non-overlapping positions per zone.
+- `new_from_map` with `tight_quarters` layout produces arena bounds matching the map.
+- All four preset layouts serialise and deserialise without data loss.
+- Editor integration test: place 3 hazards, erase 1, verify `layout.hazard_defs.len() == 2`.
+- Existing `GameState::new(config)` tests continue to pass (open field is the default).
+
+### Artifact
+
+**A map editor.** Draw your own asteroid field, resize the arena, save it as a JSON file, and share it with a friend. Load it before a match starts. The four built-in presets give players variety out of the box; the editor gives them creative ownership of the battleground.
+
+---
+
 ## Implementation Guidelines for the Coding Agent
 
 ### Hard Rules
