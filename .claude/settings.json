@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(cargo *)",
+      "Bash(trunk *)",
+      "Bash(git *)",
+      "Bash(ls *)",
+      "WebFetch(domain:docs.rs)",
+      "WebFetch(domain:bevyengine.org)",
+      "WebFetch(domain:doc.rust-lang.org)",
+      "WebFetch(domain:crates.io)"
+    ],
+    "deny": [
+      "Bash(git push *)",
+      "Bash(cargo install *)",
+      "Bash(rm *)",
+      "Bash(curl *)",
+      "Bash(wget *)"
+    ]
+  }
+}

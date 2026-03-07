@@ -1,0 +1,13 @@
+[package]
+name = "chevron_core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+bincode = { version = "2.0", features = ["serde"] }
+rand = "0.10"
+rand_chacha = "0.10"
+glam = { version = "0.32", features = ["serde"] }
+thiserror = "2.0"

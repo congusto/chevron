@@ -1,0 +1,8 @@
+[workspace]
+members = [
+    "crates/chevron_core",
+    "crates/chevron_server",
+    "crates/chevron_client",
+    "crates/chevron_ai",
+]
+resolver = "2"
