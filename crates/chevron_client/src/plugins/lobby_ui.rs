@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use bevy_egui::{EguiContexts, egui};
+use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 
 use chevron_core::protocol::ServerMessage;
 
@@ -13,7 +13,7 @@ pub struct LobbyUiPlugin;
 impl Plugin for LobbyUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LobbyState>()
-            .add_systems(Update, lobby_ui.run_if(in_state(AppState::Lobby)))
+            .add_systems(EguiPrimaryContextPass, lobby_ui.run_if(in_state(AppState::Lobby)))
             .add_systems(OnEnter(AppState::Lobby), reset_lobby)
             .add_systems(OnExit(AppState::Lobby), cleanup_lobby_errors)
             .add_observer(handle_lobby_server_message);

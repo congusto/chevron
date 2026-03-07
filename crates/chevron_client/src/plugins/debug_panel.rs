@@ -1,6 +1,6 @@
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
-use bevy_egui::{EguiContexts, egui};
+use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 
 use crate::{AppState, CoreGameState};
 
@@ -13,7 +13,7 @@ impl Plugin for DebugPanelPlugin {
             .init_resource::<DebugOverlays>()
             .add_systems(Update, toggle_debug_panel)
             .add_systems(
-                Update,
+                EguiPrimaryContextPass,
                 debug_panel_ui.run_if(resource_equals(DebugPanelVisible(true))),
             )
             .add_systems(

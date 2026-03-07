@@ -1,6 +1,6 @@
 use bevy::ecs::message::MessageWriter;
 use bevy::prelude::*;
-use bevy_egui::{EguiContexts, egui};
+use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 
 use chevron_core::MatchPhase;
 
@@ -14,7 +14,7 @@ pub struct GameOverPlugin;
 
 impl Plugin for GameOverPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, game_over_ui.run_if(in_state(AppState::GameOver)));
+        app.add_systems(EguiPrimaryContextPass, game_over_ui.run_if(in_state(AppState::GameOver)));
     }
 }
 

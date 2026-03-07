@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use bevy_egui::{EguiContexts, egui};
+use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 
 use chevron_core::{PlayerId, ShipAction};
 
@@ -18,8 +18,12 @@ pub struct HudPlugin;
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
+            EguiPrimaryContextPass,
+            (hud_system, hover_tooltip).run_if(in_state(AppState::Planning)),
+        )
+        .add_systems(
             Update,
-            (hud_system, keyboard_shortcuts, hover_tooltip).run_if(in_state(AppState::Planning)),
+            keyboard_shortcuts.run_if(in_state(AppState::Planning)),
         );
     }
 }
