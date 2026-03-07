@@ -48,7 +48,7 @@ pub struct ResolveTimer {
 impl Default for ResolveTimer {
     fn default() -> Self {
         Self {
-            timer: Timer::from_seconds(0.8, TimerMode::Once),
+            timer: Timer::from_seconds(1.0, TimerMode::Once),
         }
     }
 }
@@ -56,7 +56,7 @@ impl Default for ResolveTimer {
 #[allow(clippy::too_many_arguments)]
 fn handle_turn_confirmed(
     _trigger: On<TurnConfirmed>,
-    mut state: ResMut<CoreGameState>,
+    state: ResMut<CoreGameState>,
     mut orders: ResMut<PendingOrders>,
     mut last_result: ResMut<LastTurnResult>,
     mut next_state: ResMut<NextState<AppState>>,
@@ -124,7 +124,8 @@ fn handle_turn_confirmed(
 
     match resolve_turn(&state.0, &[actions_p0, actions_p1], seed) {
         Ok(result) => {
-            state.0 = result.new_state.clone();
+            // Defer state application — animation reads old state for start positions
+            // and applies new_state only when the timer fires in animate_resolve.
             last_result.result = Some(result);
             resolve_timer.timer.reset();
             next_state.set(AppState::Resolving);
@@ -142,7 +143,7 @@ fn handle_online_server_message(
     trigger: On<ServerMessageReceived>,
     current_state: Res<State<AppState>>,
     game_mode: Res<GameMode>,
-    mut core_state: ResMut<CoreGameState>,
+    _core_state: ResMut<CoreGameState>,
     mut last_result: ResMut<LastTurnResult>,
     mut next_state: ResMut<NextState<AppState>>,
     mut resolve_timer: ResMut<ResolveTimer>,
@@ -162,7 +163,7 @@ fn handle_online_server_message(
 
     match &trigger.event().0 {
         ServerMessage::TurnResult(result) => {
-            core_state.0 = result.new_state.clone();
+            // Defer state application — same as local mode.
             last_result.result = Some(result.clone());
             resolve_timer.timer.reset();
             online_waiting.0 = false;
@@ -200,11 +201,16 @@ fn detect_online_disconnect(
 fn animate_resolve(
     time: Res<Time>,
     mut timer: ResMut<ResolveTimer>,
-    state: Res<CoreGameState>,
+    mut state: ResMut<CoreGameState>,
+    last_result: Res<LastTurnResult>,
     mut next_state: ResMut<NextState<AppState>>,
 ) {
     timer.timer.tick(time.delta());
     if timer.timer.is_finished() {
+        // Apply the new game state now that animation is complete.
+        if let Some(result) = &last_result.result {
+            state.0 = result.new_state.clone();
+        }
         if state.0.is_match_over() {
             next_state.set(AppState::GameOver);
         } else {

@@ -1,11 +1,11 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
 use bevy::prelude::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chevron_core::{PlayerId, ResolvedEvent, ShipId};
 
-use crate::plugins::turn_manager::LastTurnResult;
+use crate::plugins::turn_manager::{LastTurnResult, ResolveTimer};
 use crate::{AppState, CoreGameState};
 
 pub struct ShipPlugin;
@@ -16,11 +16,11 @@ impl Plugin for ShipPlugin {
             .add_systems(OnEnter(AppState::Planning), sync_ships)
             .add_systems(
                 OnEnter(AppState::Resolving),
-                (sync_ships, apply_collision_flash).chain(),
+                (setup_ship_anim, apply_collision_flash).chain(),
             )
             .add_systems(
                 Update,
-                tick_collision_flash.run_if(in_state(AppState::Resolving)),
+                (animate_ships, tick_collision_flash).run_if(in_state(AppState::Resolving)),
             );
     }
 }
@@ -32,6 +32,19 @@ pub struct ShipVisual {
 
 #[derive(Component)]
 pub struct HpBar;
+
+/// Per-ship animation keyframes, attached during AppState::Resolving.
+///
+/// Two-phase animation:
+///   t 0.0–0.5: lerp start_pos → mid_pos  (approach / movement)
+///   t 0.5–1.0: lerp mid_pos  → end_pos   (recoil or hold)
+#[derive(Component)]
+pub struct ShipAnim {
+    start_pos: Vec2,
+    mid_pos: Vec2,
+    end_pos: Vec2,
+    end_heading: f32,
+}
 
 #[derive(Component)]
 pub struct CollisionFlash {
@@ -115,7 +128,8 @@ fn sync_ships(
                 if vis.ship_id == ship.id {
                     commands
                         .entity(entity)
-                        .insert(Transform::from_translation(pos).with_rotation(rot));
+                        .insert(Transform::from_translation(pos).with_rotation(rot))
+                        .remove::<ShipAnim>();
                 }
             }
         } else {
@@ -142,6 +156,115 @@ fn sync_ships(
                 });
         }
     }
+}
+
+/// Build ShipAnim keyframes from the TurnResult events, called OnEnter(Resolving).
+/// CoreGameState still holds the OLD positions at this point (state application is deferred).
+fn setup_ship_anim(
+    mut commands: Commands,
+    state: Option<Res<CoreGameState>>,
+    last_result: Res<LastTurnResult>,
+    existing: Query<(Entity, &ShipVisual)>,
+) {
+    let Some(state) = state else { return };
+    let Some(result) = &last_result.result else { return };
+
+    // Seed each ship with its current (old) position as a default.
+    let mut anim_map: HashMap<ShipId, ShipAnim> = state
+        .0
+        .living_ships()
+        .map(|s| {
+            let pos = Vec2::new(s.position.x, s.position.y);
+            (
+                s.id,
+                ShipAnim {
+                    start_pos: pos,
+                    mid_pos: pos,
+                    end_pos: pos,
+                    end_heading: s.heading,
+                },
+            )
+        })
+        .collect();
+
+    // ShipMoved: record start/end; mid defaults to end (no collision).
+    for event in &result.events {
+        if let ResolvedEvent::ShipMoved { ship_id, from, to, .. } = event {
+            if let Some(anim) = anim_map.get_mut(ship_id) {
+                anim.start_pos = Vec2::new(from.x, from.y);
+                anim.mid_pos = Vec2::new(to.x, to.y);
+                anim.end_pos = Vec2::new(to.x, to.y);
+            }
+        }
+    }
+
+    // Collision: set mid = collision point, end = recoil position.
+    for event in &result.events {
+        if let ResolvedEvent::Collision {
+            ship_a,
+            ship_b,
+            point,
+            recoil_to_a,
+            recoil_to_b,
+            ..
+        } = event
+        {
+            let pt = Vec2::new(point.x, point.y);
+            if let Some(anim) = anim_map.get_mut(ship_a) {
+                anim.mid_pos = pt;
+                anim.end_pos = Vec2::new(recoil_to_a.x, recoil_to_a.y);
+            }
+            if let Some(anim) = anim_map.get_mut(ship_b) {
+                anim.mid_pos = pt;
+                anim.end_pos = Vec2::new(recoil_to_b.x, recoil_to_b.y);
+            }
+        }
+    }
+
+    // Apply end_heading from new_state for ships that thrust.
+    for ship in result.new_state.living_ships() {
+        if let Some(anim) = anim_map.get_mut(&ship.id) {
+            anim.end_heading = ship.heading;
+        }
+    }
+
+    // Attach ShipAnim to each existing entity.
+    for (entity, vis) in &existing {
+        if let Some(anim) = anim_map.remove(&vis.ship_id) {
+            commands.entity(entity).insert(anim);
+        }
+    }
+}
+
+/// Drive ship transforms from ShipAnim keyframes each frame during Resolving.
+fn animate_ships(
+    timer: Res<ResolveTimer>,
+    mut query: Query<(&ShipAnim, &mut Transform)>,
+) {
+    let t = timer.timer.fraction();
+
+    for (anim, mut transform) in &mut query {
+        let pos = if t <= 0.5 {
+            let phase = ease_out(t / 0.5);
+            anim.start_pos.lerp(anim.mid_pos, phase)
+        } else {
+            let phase = ease_out((t - 0.5) / 0.5);
+            anim.mid_pos.lerp(anim.end_pos, phase)
+        };
+        transform.translation.x = pos.x;
+        transform.translation.y = pos.y;
+
+        // Lerp heading over the full duration.
+        let start_h = transform.rotation.to_euler(EulerRot::ZYX).0;
+        let diff = (anim.end_heading - start_h + std::f32::consts::PI)
+            .rem_euclid(std::f32::consts::TAU)
+            - std::f32::consts::PI;
+        transform.rotation = Quat::from_rotation_z(start_h + diff * t);
+    }
+}
+
+fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(2)
 }
 
 fn tick_collision_flash(
