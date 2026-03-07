@@ -2090,6 +2090,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 

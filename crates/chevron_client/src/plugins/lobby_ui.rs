@@ -25,6 +25,10 @@ pub struct LobbyState {
     pub server_url: String,
     pub player_name: String,
     pub status: LobbyStatus,
+    /// On WASM, receives text from the async clipboard API when the paste
+    /// button is clicked. Polled each frame and applied to server_url.
+    #[cfg(target_arch = "wasm32")]
+    paste_buffer: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl Default for LobbyState {
@@ -33,6 +37,8 @@ impl Default for LobbyState {
             server_url: default_server_url(),
             player_name: format!("Player_{}", rand::random::<u16>()),
             status: LobbyStatus::Idle,
+            #[cfg(target_arch = "wasm32")]
+            paste_buffer: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
 }
@@ -89,8 +95,32 @@ fn lobby_ui(
         .collapsible(false)
         .show(ctx, |ui| match lobby.status.clone() {
             LobbyStatus::Idle | LobbyStatus::Error(_) => {
+                // On WASM, Bevy's canvas calls preventDefault() on Ctrl+V so
+                // the browser never fires the paste DOM event. Use the async
+                // Clipboard API instead, triggered by an explicit button click.
+                #[cfg(target_arch = "wasm32")]
+                {
+                    // Drop the lock guard before mutating server_url to satisfy
+                    // the borrow checker (guard holds a ref to lobby).
+                    let pending = lobby.paste_buffer.try_lock().ok().and_then(|mut g| g.take());
+                    if let Some(text) = pending {
+                        lobby.server_url = text;
+                    }
+                }
+
                 ui.label("Server address:");
-                ui.text_edit_singleline(&mut lobby.server_url);
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut lobby.server_url);
+                    #[cfg(target_arch = "wasm32")]
+                    if ui.small_button("📋").on_hover_text("Paste from clipboard").clicked() {
+                        let buf = std::sync::Arc::clone(&lobby.paste_buffer);
+                        wasm_bindgen_futures::spawn_local(async move {
+                            if let Some(text) = read_clipboard().await {
+                                *buf.lock().unwrap() = Some(text);
+                            }
+                        });
+                    }
+                });
                 ui.add_space(5.0);
                 ui.label("Player name:");
                 ui.text_edit_singleline(&mut lobby.player_name);
@@ -179,3 +209,15 @@ fn handle_lobby_server_message(
 /// Tracks which PlayerId the server assigned to us for online play.
 #[derive(Resource, Default)]
 pub struct OnlinePlayerId(pub Option<chevron_core::PlayerId>);
+
+/// Reads plain text from the browser clipboard using the async Clipboard API.
+/// Requires a secure context (localhost or HTTPS).
+#[cfg(target_arch = "wasm32")]
+async fn read_clipboard() -> Option<String> {
+    let window = web_sys::window()?;
+    let promise = window.navigator().clipboard().read_text();
+    wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .ok()
+        .and_then(|v| v.as_string())
+}
