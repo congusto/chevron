@@ -5,8 +5,8 @@ use tracing::info;
 #[derive(Parser)]
 #[command(name = "chevron-server")]
 struct Args {
-    /// Port to listen on.
-    #[arg(long, default_value = "3000")]
+    /// Port to listen on. Cloud Run injects $PORT automatically.
+    #[arg(long, default_value = "3000", env = "PORT")]
     port: u16,
 }
 
