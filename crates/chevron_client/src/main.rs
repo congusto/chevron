@@ -33,6 +33,7 @@ fn main() {
             primary_window: Some(Window {
                 title: "Chevron: Space Ram".into(),
                 resolution: (1280u32, 720u32).into(),
+                fit_canvas_to_parent: true,
                 ..default()
             }),
             ..default()

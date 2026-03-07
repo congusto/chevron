@@ -47,7 +47,7 @@ fn hud_system(
     egui::Window::new("Status")
         .anchor(egui::Align2::LEFT_TOP, [10.0, 10.0])
         .resizable(false)
-        .collapsible(false)
+        .collapsible(true)
         .show(ctx, |ui| {
             ui.label(format!("Turn: {}", state.0.turn.0));
 
