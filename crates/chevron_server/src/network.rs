@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket};
-use chevron_core::{ClientMessage, PlayerId, ServerMessage};
+use chevron_core::{ClientMessage, GameConfig, PlayerId, ServerMessage};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
+use crate::lobby::Lobby;
 use crate::AppState;
 
 /// Handle an upgraded WebSocket connection.
@@ -76,42 +77,64 @@ pub async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 }
             }
             ClientMessage::SubmitActions(actions) => {
-                let mut active = state.active_match.lock().await;
-                if let Some(ref mut m) = *active {
-                    if let Err(e) = m.submit_actions(actions).await {
-                        let _ = tx.send(ServerMessage::Error { message: e }).await;
+                let match_over = {
+                    let mut active = state.active_match.lock().await;
+                    if let Some(ref mut m) = *active {
+                        if let Err(e) = m.submit_actions(actions).await {
+                            let _ = tx.send(ServerMessage::Error { message: e }).await;
+                        }
+                        m.is_over()
+                    } else {
+                        let _ = tx
+                            .send(ServerMessage::Error {
+                                message: "no active match".to_string(),
+                            })
+                            .await;
+                        false
                     }
-                } else {
-                    let _ = tx
-                        .send(ServerMessage::Error {
-                            message: "no active match".to_string(),
-                        })
-                        .await;
+                }; // drop active_match lock before reset
+                if match_over {
+                    reset_server_state(&state).await;
                 }
             }
             ClientMessage::LeaveMatch => {
-                if let Some(pid) = player_id {
-                    let active = state.active_match.lock().await;
-                    if let Some(ref m) = *active
-                        && !m.is_over()
+                // Take player_id so the post-loop handler doesn't double-forfeit.
+                if let Some(pid) = player_id.take() {
                     {
-                        m.forfeit(pid).await;
-                    }
+                        let active = state.active_match.lock().await;
+                        if let Some(ref m) = *active
+                            && !m.is_over()
+                        {
+                            m.forfeit(pid).await;
+                        }
+                    } // drop active_match lock before reset
+                    reset_server_state(&state).await;
                 }
                 break;
             }
         }
     }
 
-    // Player disconnected — handle forfeit if mid-match.
+    // Player disconnected — handle forfeit if mid-match, then reset.
     if let Some(pid) = player_id {
-        let active = state.active_match.lock().await;
-        if let Some(ref m) = *active
-            && !m.is_over()
         {
-            m.forfeit(pid).await;
-        }
+            let active = state.active_match.lock().await;
+            if let Some(ref m) = *active
+                && !m.is_over()
+            {
+                m.forfeit(pid).await;
+            }
+        } // drop active_match lock before reset
+        reset_server_state(&state).await;
     }
 
     send_task.abort();
+}
+
+/// Clear the active match and reset the lobby so a new game can start.
+/// Must NOT be called while holding either the active_match or lobby lock.
+async fn reset_server_state(state: &Arc<AppState>) {
+    *state.active_match.lock().await = None;
+    *state.lobby.lock().await = Lobby::new(GameConfig::default());
+    info!("server state reset — ready for new match");
 }
