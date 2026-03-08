@@ -1,0 +1,77 @@
+name: Deploy
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  deploy-client:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install Trunk
+        uses: jetli/trunk-action@v0.5.0
+        with:
+          version: 'latest'
+
+      - name: Build Client
+        run: |
+          cd crates/chevron_client
+          trunk build --release --public-url /chevron/
+
+      - name: Deploy to GitHub Pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./crates/chevron_client/dist
+
+  deploy-server:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: australia-southeast1-docker.pkg.dev/congusto/chevron/server
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Google Auth
+        id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          # This assumes Workload Identity Federation is set up.
+          # If using service account keys, use credentials_json: ${{ secrets.GCP_SA_KEY }}
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_WIF_SA_EMAIL }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker
+        run: gcloud auth configure-docker australia-southeast1-docker.pkg.dev
+
+      - name: Build and Push Container
+        run: |
+          docker build -t $IMAGE:latest .
+          docker push $IMAGE:latest
+
+      - name: Deploy to Cloud Run
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: chevron-server
+          image: ${{ env.IMAGE }}:latest
+          region: australia-southeast1
+          flags: |
+            --allow-unauthenticated
+            --port 8080
+            --timeout 3600
+            --min-instances 0
+            --max-instances 1
