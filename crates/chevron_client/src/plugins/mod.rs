@@ -4,6 +4,8 @@ pub mod debug_panel;
 pub mod game_over;
 pub mod hud;
 pub mod input;
+#[cfg(test)]
+pub mod input_tests;
 pub mod lobby_ui;
 pub mod menu;
 pub mod network;
