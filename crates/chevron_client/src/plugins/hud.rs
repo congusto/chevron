@@ -275,7 +275,7 @@ fn keyboard_shortcuts(
             let ship_pos = Vec2::new(ship.position.x, ship.position.y);
             if ship_pos.distance(cursor_world) < pick_radius {
                 orders.orders.insert(ship.id, ShipAction::Hold);
-                if let Some((dragging_id, _)) = fling.dragging
+                if let Some((dragging_id, _, _)) = fling.dragging
                     && dragging_id == ship.id
                 {
                     fling.dragging = None;

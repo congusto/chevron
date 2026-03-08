@@ -18,7 +18,8 @@ impl Plugin for InputPlugin {
             .add_systems(OnEnter(AppState::Planning), reset_orders)
             .add_systems(
                 Update,
-                (handle_mouse_input, draw_fling_feedback).run_if(in_state(AppState::Planning)),
+                (handle_mouse_input, handle_touch_input, draw_fling_feedback)
+                    .run_if(in_state(AppState::Planning)),
             );
     }
 }
@@ -40,9 +41,15 @@ impl Default for PendingOrders {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputSource {
+    Mouse,
+    Touch(u64),
+}
+
 #[derive(Resource, Default)]
 pub struct FlingState {
-    pub dragging: Option<(ShipId, Vec2)>,
+    pub dragging: Option<(ShipId, Vec2, InputSource)>,
 }
 
 fn reset_orders(
@@ -59,15 +66,23 @@ fn reset_orders(
     orders.p0_confirmed = false;
 }
 
+fn viewport_to_world(
+    viewport_pos: Vec2,
+    camera: &Camera,
+    camera_transform: &GlobalTransform,
+) -> Option<Vec2> {
+    camera
+        .viewport_to_world_2d(camera_transform, viewport_pos)
+        .ok()
+}
+
 fn cursor_to_world(
     window: &Window,
     camera: &Camera,
     camera_transform: &GlobalTransform,
 ) -> Option<Vec2> {
     let cursor_pos = window.cursor_position()?;
-    camera
-        .viewport_to_world_2d(camera_transform, cursor_pos)
-        .ok()
+    viewport_to_world(cursor_pos, camera, camera_transform)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -110,7 +125,7 @@ fn handle_mouse_input(
             let ship_pos = Vec2::new(ship.position.x, ship.position.y);
             if ship_pos.distance(cursor_world) < pick_radius {
                 orders.orders.insert(ship.id, ShipAction::Hold);
-                if let Some((dragging_id, _)) = fling.dragging
+                if let Some((dragging_id, _, InputSource::Mouse)) = fling.dragging
                     && dragging_id == ship.id
                 {
                     fling.dragging = None;
@@ -125,7 +140,7 @@ fn handle_mouse_input(
         for ship in state.0.ships_for_player(current_player) {
             let ship_pos = Vec2::new(ship.position.x, ship.position.y);
             if ship_pos.distance(cursor_world) < pick_radius {
-                fling.dragging = Some((ship.id, ship_pos));
+                fling.dragging = Some((ship.id, ship_pos, InputSource::Mouse));
                 return;
             }
         }
@@ -133,8 +148,9 @@ fn handle_mouse_input(
 
     // Left release: commit drag as thrust order
     if mouse.just_released(MouseButton::Left)
-        && let Some((ship_id, ship_pos)) = fling.dragging.take()
+        && let Some((ship_id, ship_pos, InputSource::Mouse)) = fling.dragging
     {
+        fling.dragging = None;
         let drag_vec = cursor_world - ship_pos;
         let force = (drag_vec.length() / 5.0).min(max_force);
         if force > 1.0 {
@@ -148,6 +164,69 @@ fn handle_mouse_input(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn handle_touch_input(
+    touches: Res<Touches>,
+    camera_q: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
+    state: Option<Res<CoreGameState>>,
+    mut orders: ResMut<PendingOrders>,
+    mut fling: ResMut<FlingState>,
+    game_mode: Res<GameMode>,
+) {
+    let Some(state) = state else { return };
+
+    // In VsAi mode, skip input when it's P1's turn
+    if let GameMode::VsAi { .. } = &*game_mode
+        && orders.current_player == PlayerId(1)
+    {
+        return;
+    }
+    let Ok((camera, cam_transform)) = camera_q.single() else {
+        return;
+    };
+
+    let current_player = orders.current_player;
+    let max_force = state.0.config.max_force;
+    let pick_radius = 30.0; // Slightly larger for touch
+
+    // Handle touch starts
+    for touch in touches.iter_just_pressed() {
+        let Some(touch_world) = viewport_to_world(touch.position(), camera, cam_transform) else {
+            continue;
+        };
+        for ship in state.0.ships_for_player(current_player) {
+            let ship_pos = Vec2::new(ship.position.x, ship.position.y);
+            if ship_pos.distance(touch_world) < pick_radius {
+                fling.dragging = Some((ship.id, ship_pos, InputSource::Touch(touch.id())));
+                break;
+            }
+        }
+    }
+
+    // Handle touch releases
+    for touch in touches.iter_just_released() {
+        if let Some((ship_id, ship_pos, InputSource::Touch(id))) = fling.dragging
+            && id == touch.id()
+        {
+            fling.dragging = None;
+            let Some(touch_world) = viewport_to_world(touch.position(), camera, cam_transform)
+            else {
+                continue;
+            };
+            let drag_vec = touch_world - ship_pos;
+            let force = (drag_vec.length() / 5.0).min(max_force);
+            if force > 1.0 {
+                let direction = drag_vec.to_angle();
+                orders
+                    .orders
+                    .insert(ship_id, ShipAction::Thrust { direction, force });
+            } else {
+                orders.orders.insert(ship_id, ShipAction::Hold);
+            }
+        }
+    }
+}
+
 fn draw_fling_feedback(
     mut gizmos: Gizmos,
     fling: Res<FlingState>,
@@ -155,6 +234,7 @@ fn draw_fling_feedback(
     orders: Res<PendingOrders>,
     window_q: Query<&Window, With<PrimaryWindow>>,
     camera_q: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
+    touches: Res<Touches>,
 ) {
     let Some(state) = state else { return };
 
@@ -192,16 +272,27 @@ fn draw_fling_feedback(
     }
 
     // Draw active drag preview
-    let Some((_ship_id, ship_pos)) = fling.dragging else {
-        return;
-    };
-    let Ok(window) = window_q.single() else {
+    let Some((_ship_id, ship_pos, source)) = fling.dragging else {
         return;
     };
     let Ok((camera, cam_transform)) = camera_q.single() else {
         return;
     };
-    let Some(cursor_world) = cursor_to_world(window, camera, cam_transform) else {
+
+    let world_pos = match source {
+        InputSource::Mouse => {
+            let Ok(window) = window_q.single() else {
+                return;
+            };
+            cursor_to_world(window, camera, cam_transform)
+        }
+        InputSource::Touch(id) => {
+            let touch = touches.get_pressed(id);
+            touch.and_then(|t| viewport_to_world(t.position(), camera, cam_transform))
+        }
+    };
+
+    let Some(cursor_world) = world_pos else {
         return;
     };
 
